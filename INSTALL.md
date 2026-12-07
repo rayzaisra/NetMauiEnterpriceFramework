@@ -56,7 +56,7 @@ create-ryzcore --help
 
 ```bash
 npm pack
-npm install -g ./create-ryzcore-0.1.2.tgz
+npm install -g ./create-ryzcore-0.1.6.tgz
 ```
 
 Jika PowerShell tidak menemukan command setelah install global, jalankan binary langsung:
