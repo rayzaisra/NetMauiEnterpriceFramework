@@ -1,5 +1,8 @@
 using ClosedXML.Excel;
 
+using Microsoft.Extensions.Options;
+
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Group;
 using __PROJECT__.Application.DTOs.Menu;
@@ -8,6 +11,7 @@ using __PROJECT__.Application.DTOs.Role;
 using __PROJECT__.Application.DTOs.User;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Options;
 
 namespace __PROJECT__.Api.Services;
 
@@ -20,8 +24,10 @@ public class ManagementExportJob
     private readonly IParameterEngineService _parameterService;
     private readonly INotificationService _notificationService;
     private readonly IErrorLogService _errorLog;
+    private readonly IExportJobService _exportJobs;
     private readonly IWebHostEnvironment _environment;
     private readonly ILogger<ManagementExportJob> _logger;
+    private readonly int _maxExportRows;
 
     public ManagementExportJob(
         IUserManagementService userService,
@@ -31,7 +37,9 @@ public class ManagementExportJob
         IParameterEngineService parameterService,
         INotificationService notificationService,
         IErrorLogService errorLog,
+        IExportJobService exportJobs,
         IWebHostEnvironment environment,
+        IOptions<ExportOptions> options,
         ILogger<ManagementExportJob> logger)
     {
         _userService = userService;
@@ -41,18 +49,26 @@ public class ManagementExportJob
         _parameterService = parameterService;
         _notificationService = notificationService;
         _errorLog = errorLog;
+        _exportJobs = exportJobs;
         _environment = environment;
         _logger = logger;
+        _maxExportRows = options.Value.EffectiveMaxExportRows;
     }
 
-    public async Task ExportUsersAsync(string? search, string userId, string jobId, string fileName)
+    public async Task ExportUsersAsync(string? search, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
             var users = await LoadAllAsync(
                 request => _userService.GetListAsync(request),
                 search,
-                "UserId");
+                "UserId",
+                _maxExportRows);
 
             var headers = new[] { "User Id", "Full Name", "Gender", "Email", "Phone Number", "Role", "Status" };
             var rows = users.Select(user => new object?[]
@@ -67,22 +83,30 @@ public class ManagementExportJob
             });
 
             WriteWorkbook(fileName, "Users", headers, rows);
+            await _exportJobs.MarkCompletedAsync(jobId);
             await NotifyReadyAsync(userId, "User export is ready to download.", jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             await LogFailureAsync("ExportUsers", userId, ex);
         }
     }
 
-    public async Task ExportGroupsAsync(string? search, string userId, string jobId, string fileName)
+    public async Task ExportGroupsAsync(string? search, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
             var groups = await LoadAllAsync(
                 request => _groupService.GetListAsync(request),
                 search,
-                "GroupId");
+                "GroupId",
+                _maxExportRows);
 
             var headers = new[] { "Group ID", "Group Name", "Users", "Status" };
             var rows = groups.Select(group => new object?[]
@@ -94,22 +118,30 @@ public class ManagementExportJob
             });
 
             WriteWorkbook(fileName, "Groups", headers, rows);
+            await _exportJobs.MarkCompletedAsync(jobId);
             await NotifyReadyAsync(userId, "Group export is ready to download.", jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             await LogFailureAsync("ExportGroups", userId, ex);
         }
     }
 
-    public async Task ExportRolesAsync(string? search, string userId, string jobId, string fileName)
+    public async Task ExportRolesAsync(string? search, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
             var roles = await LoadAllAsync(
                 request => _roleService.GetListAsync(request),
                 search,
-                "UserId");
+                "UserId",
+                _maxExportRows);
 
             var headers = new[] { "User ID", "Full Name", "Group", "Add/Edit", "Delete", "Read Only", "Status" };
             var rows = roles.Select(role => new object?[]
@@ -124,22 +156,30 @@ public class ManagementExportJob
             });
 
             WriteWorkbook(fileName, "Roles", headers, rows);
+            await _exportJobs.MarkCompletedAsync(jobId);
             await NotifyReadyAsync(userId, "Role export is ready to download.", jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             await LogFailureAsync("ExportRoles", userId, ex);
         }
     }
 
-    public async Task ExportMenusAsync(string? search, string userId, string jobId, string fileName)
+    public async Task ExportMenusAsync(string? search, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
             var menus = await LoadAllAsync(
                 request => _menuService.GetListAsync(request),
                 search,
-                "MenuUnique");
+                "MenuUnique",
+                _maxExportRows);
 
             var headers = new[] { "ID", "Unique", "Name", "Level", "Parent", "Order", "Status" };
             var rows = menus.Select(menu => new object?[]
@@ -154,19 +194,29 @@ public class ManagementExportJob
             });
 
             WriteWorkbook(fileName, "Menus", headers, rows);
+            await _exportJobs.MarkCompletedAsync(jobId);
             await NotifyReadyAsync(userId, "Menu export is ready to download.", jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             await LogFailureAsync("ExportMenus", userId, ex);
         }
     }
 
-    public async Task ExportParametersAsync(string tableName, string? search, string userId, string jobId, string fileName)
+    public async Task ExportParametersAsync(string tableName, string? search, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
-            var fields = await _parameterService.GetFieldsAsync(tableName);
+            var allFields = await _parameterService.GetFieldsAsync(tableName);
+            var fields = allFields
+                .Where(field => !ExportSanitizer.IsSensitiveColumn(field.FieldName))
+                .ToList();
             var rows = new List<Dictionary<string, string>>();
             var page = 1;
 
@@ -180,7 +230,19 @@ public class ManagementExportJob
                     SortDirection = "asc",
                 });
 
+                if (result.TotalCount > _maxExportRows)
+                {
+                    throw new InvalidOperationException(
+                        $"Export exceeds the maximum of {_maxExportRows} rows.");
+                }
+
                 rows.AddRange(result.Rows);
+                if (rows.Count > _maxExportRows)
+                {
+                    throw new InvalidOperationException(
+                        $"Export exceeds the maximum of {_maxExportRows} rows.");
+                }
+
                 if (rows.Count >= result.TotalCount || result.Rows.Count == 0)
                 {
                     break;
@@ -197,10 +259,12 @@ public class ManagementExportJob
                 .ToArray());
 
             WriteWorkbook(fileName, "Data", headers, dataRows);
+            await _exportJobs.MarkCompletedAsync(jobId);
             await NotifyReadyAsync(userId, "Parameter export is ready to download.", jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             await LogFailureAsync("ExportParameters", userId, ex);
         }
     }
@@ -208,7 +272,8 @@ public class ManagementExportJob
     private static async Task<List<T>> LoadAllAsync<T>(
         Func<DataTableRequestDto, Task<GeneralListResponseDto<T>>> load,
         string? search,
-        string sortColumn)
+        string sortColumn,
+        int maxRows)
     {
         var items = new List<T>();
         var page = 1;
@@ -224,7 +289,19 @@ public class ManagementExportJob
                 SortDirection = "asc",
             });
 
+            if (result.TotalCount > maxRows)
+            {
+                throw new InvalidOperationException(
+                    $"Export exceeds the maximum of {maxRows} rows.");
+            }
+
             items.AddRange(result.Data);
+            if (items.Count > maxRows)
+            {
+                throw new InvalidOperationException(
+                    $"Export exceeds the maximum of {maxRows} rows.");
+            }
+
             if (items.Count >= result.TotalCount || result.Data.Count == 0)
             {
                 break;
@@ -248,7 +325,7 @@ public class ManagementExportJob
         for (var column = 0; column < headers.Count; column++)
         {
             var cell = sheet.Cell(1, column + 1);
-            cell.Value = headers[column];
+            cell.Value = ExportSanitizer.SanitizeFormula(headers[column]);
             cell.Style.Font.Bold = true;
             cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#E8F0FE");
         }
@@ -259,13 +336,7 @@ public class ManagementExportJob
             for (var column = 0; column < headers.Count; column++)
             {
                 var value = column < row.Length ? row[column] : null;
-                sheet.Cell(rowIndex, column + 1).Value = value switch
-                {
-                    null => string.Empty,
-                    bool boolean => boolean ? "Yes" : "No",
-                    IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
-                    _ => value.ToString() ?? string.Empty,
-                };
+                sheet.Cell(rowIndex, column + 1).Value = ExportSanitizer.SanitizeExcelValue(value);
             }
 
             rowIndex++;
@@ -278,17 +349,39 @@ public class ManagementExportJob
         Directory.CreateDirectory(exportsPath);
         var finalPath = Path.Combine(exportsPath, fileName);
         var temporaryPath = finalPath + ".tmp.xlsx";
-        workbook.SaveAs(temporaryPath);
-        System.IO.File.Move(temporaryPath, finalPath, overwrite: true);
+        try
+        {
+            workbook.SaveAs(temporaryPath);
+            System.IO.File.Move(temporaryPath, finalPath, overwrite: true);
+        }
+        catch
+        {
+            if (System.IO.File.Exists(temporaryPath))
+            {
+                System.IO.File.Delete(temporaryPath);
+            }
+
+            throw;
+        }
     }
 
-    private Task NotifyReadyAsync(string userId, string message, string jobId)
-        => _notificationService.CreateAsync(
-            userId,
-            "Export ready",
-            message,
-            $"/api/export/download-export/{jobId}",
-            NotificationTypeIds.Export);
+    private async Task NotifyReadyAsync(string userId, string message, Guid jobId)
+    {
+        try
+        {
+            await _notificationService.CreateAsync(
+                userId,
+                "Export ready",
+                message,
+                $"/api/export/download-export/{jobId:N}",
+                NotificationTypeIds.Export);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Notification failed for export job {JobId}.", jobId);
+            await _errorLog.LogAsync("ExportNotification", "ERROR", ex, userId);
+        }
+    }
 
     private async Task LogFailureAsync(string entity, string userId, Exception exception)
     {

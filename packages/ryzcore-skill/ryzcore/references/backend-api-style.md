@@ -231,7 +231,14 @@ private IActionResult ToActionResult(BaseGeneralResponse result)
   `[Authorize(Roles = "00")]` for genuinely super-admin-only endpoints.
 - Group `00` bypasses permission filters. For non-`00` groups, `can_read_only`
   blocks all business actions, `can_delete` grants delete, and every other
-  business action requires `can_add_edit`.
+  business action requires `can_add_edit`. Empty/blank `menuUniques` is
+  fail-closed (denied) for non-superadmin; screen access uses
+  `HasScreenAccessAsync` and report access uses `HasReportAccessAsync`.
+- Export pipeline: use `IExportJobService` for enqueue/idempotency/ownership
+  and job status updates; do not trust file existence for status; download
+  handlers are read-only and repeatable until `tb_export_job.expires_date`.
+  Repositories never call `SaveChanges`; `ExportJobRepository` and
+  `IdempotencyKeyRepository` use EF atomic updates/raw inserts where needed.
 - `[AllowAnonymous]` only for login/refresh/forgot/reset/health.
 - Single-item reads return `NotFound(ApiResponseFactory.NotFound<T>(...))`.
 - Never `return new { message = ... }` and never return a bare DTO.

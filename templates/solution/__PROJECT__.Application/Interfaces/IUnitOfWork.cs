@@ -24,6 +24,8 @@ public interface IUnitOfWork
     IEmailProviderRepository EmailProviders { get; }
     IRfDefaultValueRepository DefaultValues { get; }
     IUmUserPasswordHistoryRepository UserPasswordHistory { get; }
+    IExportJobRepository ExportJobs { get; }
+    IIdempotencyKeyRepository IdempotencyKeys { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
     Task<IUnitOfWorkTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default);

@@ -45,7 +45,9 @@ public class ActiveSessionMiddleware
                 var idleTimeoutMinutes = GetIdleTimeoutMinutes(configuration);
                 var idleTimeout = TimeSpan.FromMinutes(idleTimeoutMinutes);
                 var lastActivityUtc = NormalizeUtc(session?.last_activity);
-                if (lastActivityUtc.HasValue && DateTime.UtcNow - lastActivityUtc.Value > idleTimeout)
+                if (session == null
+                    || !string.Equals(session.session_id, sessionId, StringComparison.Ordinal)
+                    || !lastActivityUtc.HasValue)
                 {
                     await ExpireIdleSessionAsync(unitOfWork, sessionNotifier, userId, sessionId, flag);
                     await WriteUnauthorizedAsync(
@@ -55,10 +57,20 @@ public class ActiveSessionMiddleware
                     return;
                 }
 
-                if (session != null && !IsSessionTimeRequest(context.Request))
+                // Expiry harus dicek sebelum touch agar request terlambat tidak memperpanjang sesi.
+                if (DateTime.UtcNow - lastActivityUtc.Value > idleTimeout)
                 {
-                    var shouldTouch = !lastActivityUtc.HasValue
-                        || DateTime.UtcNow - lastActivityUtc.Value >= LastActivityWriteThrottle;
+                    await ExpireIdleSessionAsync(unitOfWork, sessionNotifier, userId, sessionId, flag);
+                    await WriteUnauthorizedAsync(
+                        context,
+                        "Sesi Anda berakhir karena tidak ada aktivitas.",
+                        "Session idle timeout.");
+                    return;
+                }
+
+                if (!IsSessionTimeRequest(context.Request))
+                {
+                    var shouldTouch = DateTime.UtcNow - lastActivityUtc.Value >= LastActivityWriteThrottle;
                     if (shouldTouch)
                     {
                         session.last_activity = DateTime.UtcNow;
@@ -78,12 +90,23 @@ public class ActiveSessionMiddleware
         string sessionId,
         __PROJECT__.Domain.Entities.um_user_app_flag flag)
     {
-        await unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(userId);
-        flag.is_login = false;
-        flag.session_id = null;
-        await unitOfWork.UmUserAppFlag.UpdateAsync(flag);
-        await unitOfWork.UmUserAppSession.RemoveAsync(userId);
-        await unitOfWork.SaveChangesAsync();
+        await using var transaction = await unitOfWork.BeginTransactionAsync();
+        try
+        {
+            await unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(userId);
+            flag.is_login = false;
+            flag.session_id = null;
+            await unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+            await unitOfWork.UmUserAppSession.RemoveAsync(userId);
+            await unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
+
         await sessionNotifier.NotifySessionIdleExpiredAsync(userId, sessionId);
     }
 

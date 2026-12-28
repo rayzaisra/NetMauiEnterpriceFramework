@@ -397,13 +397,20 @@ same API host and passes through the normal middleware pipeline.
 Pipeline placement:
 
 ```text
-UseRouting
+Serilog request logging
+  -> ApiExceptionMiddleware
+  -> SecurityHeadersMiddleware
+  -> UseForwardedHeaders (only when ReverseProxy:Enabled with configured trusted proxies/networks)
+  -> UseHsts (non-Development)
+  -> UseHttpsRedirection
+  -> UseRouting
   -> UseCors
   -> UseAuthentication
   -> ApiActivityMiddleware
-  -> rate limiting
+  -> UseIpRateLimiting
   -> ActiveSessionMiddleware
-  -> UseAuthorization
+  -> PasswordChangeRequiredMiddleware
+  -> UseAuthorization (default-deny fallback policy)
   -> controller / endpoint
 ```
 
@@ -507,6 +514,36 @@ remain specific and intentional.
 - Keep `[Authorize(Roles = "00")]` only on endpoints that must remain
   super-admin-only regardless of database configuration.
 - `[AllowAnonymous]` is limited to authentication/health/bootstrap endpoints.
+- `PermissionService` is fail-closed: a non-superadmin call with empty/blank
+  `menuUniques` is denied; there are no menu-less global actions currently
+  exempted. `HasScreenAccessAsync` and `HasReportAccessAsync` require an active
+  role and active/approved mapping rows.
+- Dropdown endpoints are menu-scoped: `dropdown/groups` allows
+  `MNT-ROLE-LST` or `MNT-MENU-MAP`, `dropdown/users` requires `MNT-ROLE-LST`,
+  `dropdown/genders` requires `MNT-USER-LST`, and menu icon/level lookups
+  require `MNT-MENU-LST`. Do not open user/group directories to all logged-in
+  users.
+- Dynamic screen endpoints check `CanAccessScreenAsync` /
+  `HasScreenAccessAsync` with the proper action; report endpoints require
+  `HasReportAccessAsync(reportId, PermissionAction.Load)` (superadmin `00`
+  bypasses mapping). Every screen/report action must be fail-closed.
+- Export queue endpoints check permission/access before enqueue (menu
+  `Export` for management, `HasReportAccessAsync(..., Export)` for reports,
+  `HasScreenAccessAsync(..., Export)` for screens, including PDF variants) and
+  create a `tb_export_job` row (owner, job_type, file_name, status Queued/
+  Processing/Completed/Failed, created/expires). Queue respects
+  `Export:MaxActiveJobsPerUser`, `Export:MaxExportRows`, and
+  `Export:RetentionHours`; `Idempotency-Key` maps to `tb_idempotency_key`
+  (same key+hash replays the stored response, different hash returns 409).
+- Export status/download endpoints require owner or superadmin (`00`);
+  unauthorized or missing artifacts return a uniform 404 envelope. GET download
+  never deletes files: repeat downloads work until expiry, while
+  `ExportJobCleanupService` removes expired files/rows and expired idempotency
+  keys. Status is read from `tb_export_job`, not file existence.
+- Export jobs cap rows (PDF capped at 5000), write atomically via temp files,
+  sanitize formula injection for Excel/TXT (`=`, `+`, `-`, `@`, tab/CR), drop
+  sensitive columns (password/secret/token/configuration_json), and notify only
+  after the job is completed. Do not return `ex.Message` in export errors.
 - Do not accidentally expose dropdowns or lookups that contain admin data.
 - Preserve the existing response envelope (`ApiResponse<T>` /
   `BaseGeneralResponse` / `GeneralListResponseDto<T>`).
@@ -515,8 +552,28 @@ remain specific and intentional.
   error envelope.
 - The API owns JWT validation, refresh/session validation, CORS, rate limiting,
   Hangfire, SignalR, and Swagger.
-- Development CORS allows localhost/127.0.0.1; production uses
-  `Cors:AllowedOrigins`.
+- Authorization uses a default-deny fallback policy; every anonymous endpoint
+  must be explicitly marked `[AllowAnonymous]` and reviewed.
+- JWT validation is locked to HS512 (`ValidAlgorithms`) with
+  `RequireExpirationTime = true`; `access_token` query is accepted only under
+  `/userHub` (SignalR), never on normal API paths.
+- Development CORS allows localhost/127.0.0.1; production requires a valid
+  non-empty `Cors:AllowedOrigins` and fails startup otherwise (never
+  `AllowAnyOrigin`).
+- `SecurityHeadersMiddleware` applies `X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`, `Permissions-Policy`, and API CSP; Kestrel
+  `AddServerHeader=false`, HSTS is enabled outside Development.
+- `AllowedHosts` must be specific (template default `localhost;127.0.0.1`);
+  configure production hosts explicitly rather than `*`.
+- Reverse proxy headers are processed only when `ReverseProxy:Enabled=true` and
+  `KnownProxies`/`KnownNetworks` are configured; `X-Forwarded-For`/`X-Real-IP`
+  are never read directly by application code.
+- Rate limiting uses the appsettings rules (auth, client-error, export/import/
+  dynamic/parameter load, and a permissive `/api/*` UI wildcard). When
+  `IpRateLimiting:DistributedStore:Enabled=true`, counters are stored in the
+  audit database `tb_rate_limit_counter` with a periodic cleanup hosted service;
+  otherwise in-memory storage is used. 429 responses use the standard API
+  envelope.
 - The API default development profile is `https` on port `7143`;
   Web uses `https://localhost:7143`; Android emulator uses
   `https://10.0.2.2:7143`.
@@ -598,7 +655,10 @@ Rules:
   example parameter maker/approval endpoints:
   `RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-MKR", "MNT-PARAM-APR")`.
 - Dynamic screens use `IPermissionService.HasScreenAccessAsync(screenId, action)`
+  (or `DynamicEngineService.CanAccessScreenAsync` for screen load endpoints)
   because their menu identity is `um_menu.menu_url`, not `menu_unique`.
+- Dynamic reports use `IPermissionService.HasReportAccessAsync(reportId, action)`
+  backed by `rf_group_access_report_set`; superadmin `"00"` is allowed.
 - Permission changes are read from the database per request. The API responds
   immediately; the client UI reflects the change after refresh/navigation.
   This is not token revocation or forced logout.
@@ -849,10 +909,21 @@ available in both parameter maker and parameter approval.
   temporary parameter payload but must never be exposed in the list, pending
   summary, or approval payload.
 - Password/client-secret/refresh-token values are blank on read. Leaving them
-  blank during an edit preserves the existing encrypted value; entering a new
-  value re-encrypts it.
+  blank during an edit preserves the existing encrypted value (and re-encrypts
+  legacy `enc:v1:`/plaintext values to `enc:v2:`); entering a new value encrypts
+  it.
+- `SecretProtector` uses AES-GCM format `enc:v2:` (nonce + tag + ciphertext)
+  and can still read legacy AES-CBC `enc:v1:` values. Tampered values, wrong
+  passphrases, or missing passphrases fail closed (do not return plaintext);
+  protecting non-empty values with an empty passphrase throws.
 - Template `body_html` and `body_text` use multi-line fields; do not collapse
   them into a single-line text input.
+- Email outbox processing (`EmailOutboxProcessor`) claims due rows atomically
+  (`UPDLOCK/READPAST` + `Processing`, `claimed_by/claimed_at/locked_until`),
+  retries up to `TRETRYMAX`, and scrubs `body_html`/`body_text` on `Sent` and
+  final `AdminFallback`; `last_error` is redacted/truncated. `AdminFallback`
+  rows must never retain reset/activation links or raw tokens, and completed
+  terminal bodies are scrubbed automatically.
 - `rf_email_provider.id` is an identity key. Parameter approval for a new
   provider must insert without an explicit id.
 - The old `MNT-EMAIL` and `MNT-EMAIL-PRV` menus are removed. Email provider
@@ -919,6 +990,14 @@ hardcode widget data in the MAUI page.
 - `GET /api/auth/session-time` returns idle remaining seconds
   (`remainingSeconds` for compatibility, plus `idleRemainingSeconds` and
   `idleTimeoutMinutes`). It is not treated as user activity for idle reset.
+- `ActiveSessionMiddleware` expires sessions whose `um_user_app_session` row is
+  missing, whose `session_id` does not match the token, or whose
+  `last_activity` is null/older than the idle timeout; expiry happens before
+  any activity touch and revokes refresh tokens/clears login flags.
+- `UserHub` and `SessionValidationHubFilter` validate the active
+  `um_user_app_flag` (`is_login` + `session_id`) and session row on connect and
+  on hub method events; revoked sessions are rejected/aborted. Refresh token
+  rotation also rejects idle or missing sessions.
 - Login, refresh, forgot-password, reset-password validation/reset, and
   first-login password change are anonymous endpoints.
 - All other API endpoints require authentication unless explicitly reviewed.
@@ -1002,12 +1081,15 @@ App/Resources/Raw/appsettings.json
 Important keys:
 
 ```text
+AllowedHosts
 ConnectionStrings:DefaultConnection
 ConnectionStrings:AuditLogConnection
 Jwt:*
 Cors:AllowedOrigins
 PasswordReset:PublicBaseUrl
 Encryption:PassPhrase
+Hsts:*
+ReverseProxy:*
 IpRateLimiting:*
 ```
 
@@ -1020,6 +1102,11 @@ generator supplies a random 64-byte Base64 secret. Do not leave
 `__JWT_SECRET__` or another short placeholder in a running app; it causes
 `IDX10653` during token generation. Generate a replacement with 64 random bytes
 and keep it only in environment/user secrets or local development settings.
+
+Startup fails fast when `Encryption:PassPhrase` is missing/short, when
+`Seed:Enabled=true` without `Seed:AdminPassword`, when `ReverseProxy:Enabled=true`
+without a trusted proxy/network allowlist, or when production CORS origins are
+empty/invalid.
 
 ## 13. Adding a feature: expected order
 

@@ -75,45 +75,91 @@ public class EmailProviderService : IEmailProviderService
                 return Fail("SMTP host is required.");
             }
 
-            var password = string.IsNullOrWhiteSpace(request.Password)
-                ? GetConfig(config, "password")
-                : request.Password;
-            if (string.IsNullOrWhiteSpace(password))
+            string password;
+            if (!string.IsNullOrWhiteSpace(request.Password))
             {
-                return Fail("SMTP password is required.");
+                password = SecretProtector.Protect(request.Password, GetPassPhrase());
+            }
+            else
+            {
+                var existingPassword = GetConfig(config, "password");
+                if (string.IsNullOrWhiteSpace(existingPassword))
+                {
+                    return Fail("SMTP password is required.");
+                }
+
+                try
+                {
+                    password = SecretProtector.Reencrypt(existingPassword, GetPassPhrase());
+                }
+                catch (InvalidOperationException)
+                {
+                    return Fail("Existing SMTP password could not be decrypted. Enter the password again.");
+                }
             }
 
             config["host"] = request.Host.Trim();
             config["port"] = request.Port.ToString();
             config["enableSsl"] = request.EnableSsl.ToString().ToLowerInvariant();
             config["username"] = request.Username?.Trim() ?? string.Empty;
-            config["password"] = string.IsNullOrWhiteSpace(request.Password)
-                ? password
-                : SecretProtector.Protect(password, GetPassPhrase());
+            config["password"] = password;
         }
         else
         {
-            var clientSecret = string.IsNullOrWhiteSpace(request.ClientSecret)
-                ? GetConfig(config, "clientSecret")
-                : request.ClientSecret;
-            var refreshToken = string.IsNullOrWhiteSpace(request.RefreshToken)
-                ? GetConfig(config, "refreshToken")
-                : request.RefreshToken;
+            string clientSecret;
+            if (!string.IsNullOrWhiteSpace(request.ClientSecret))
+            {
+                clientSecret = SecretProtector.Protect(request.ClientSecret, GetPassPhrase());
+            }
+            else
+            {
+                var existingClientSecret = GetConfig(config, "clientSecret");
+                if (string.IsNullOrWhiteSpace(existingClientSecret))
+                {
+                    return Fail("Gmail Client ID, Client Secret, and Refresh Token are required.");
+                }
 
-            if (string.IsNullOrWhiteSpace(request.ClientId)
-                || string.IsNullOrWhiteSpace(clientSecret)
-                || string.IsNullOrWhiteSpace(refreshToken))
+                try
+                {
+                    clientSecret = SecretProtector.Reencrypt(existingClientSecret, GetPassPhrase());
+                }
+                catch (InvalidOperationException)
+                {
+                    return Fail("Existing Gmail client secret could not be decrypted. Enter the secret again.");
+                }
+            }
+
+            string refreshToken;
+            if (!string.IsNullOrWhiteSpace(request.RefreshToken))
+            {
+                refreshToken = SecretProtector.Protect(request.RefreshToken, GetPassPhrase());
+            }
+            else
+            {
+                var existingRefreshToken = GetConfig(config, "refreshToken");
+                if (string.IsNullOrWhiteSpace(existingRefreshToken))
+                {
+                    return Fail("Gmail Client ID, Client Secret, and Refresh Token are required.");
+                }
+
+                try
+                {
+                    refreshToken = SecretProtector.Reencrypt(existingRefreshToken, GetPassPhrase());
+                }
+                catch (InvalidOperationException)
+                {
+                    return Fail("Existing Gmail refresh token could not be decrypted. Enter the token again.");
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(request.ClientId))
             {
                 return Fail("Gmail Client ID, Client Secret, and Refresh Token are required.");
             }
 
             config["clientId"] = request.ClientId.Trim();
-            config["clientSecret"] = string.IsNullOrWhiteSpace(request.ClientSecret)
-                ? clientSecret
-                : SecretProtector.Protect(clientSecret, GetPassPhrase());
-            config["refreshToken"] = string.IsNullOrWhiteSpace(request.RefreshToken)
-                ? refreshToken
-                : SecretProtector.Protect(refreshToken, GetPassPhrase());
+            config["clientSecret"] = clientSecret;
+            config["refreshToken"] = refreshToken;
         }
 
         var now = DateTime.Now;

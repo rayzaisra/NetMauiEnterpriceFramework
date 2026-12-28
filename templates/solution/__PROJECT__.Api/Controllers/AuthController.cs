@@ -5,6 +5,7 @@ using Hangfire;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 
 using __PROJECT__.Api.Helpers;
@@ -22,11 +23,13 @@ public class AuthController : ControllerBase
 {
     private const string ForgotPasswordResponseMessage =
         "If the account is registered, password reset instructions have been queued.";
+    private const string EmailOutboxEnqueueCacheKey = "email-outbox-enqueue-debounce";
 
     private readonly IAuthService _authService;
     private readonly IPasswordResetService _passwordResetService;
     private readonly IAccountActivationService _accountActivationService;
     private readonly IBackgroundJobClient _backgroundJobs;
+    private readonly IMemoryCache _memoryCache;
     private readonly IConfiguration _configuration;
     private readonly IWebHostEnvironment _environment;
     private readonly IErrorLogService _errorLog;
@@ -36,6 +39,7 @@ public class AuthController : ControllerBase
         IPasswordResetService passwordResetService,
         IAccountActivationService accountActivationService,
         IBackgroundJobClient backgroundJobs,
+        IMemoryCache memoryCache,
         IConfiguration configuration,
         IWebHostEnvironment environment,
         IErrorLogService errorLog)
@@ -44,6 +48,7 @@ public class AuthController : ControllerBase
         _passwordResetService = passwordResetService;
         _accountActivationService = accountActivationService;
         _backgroundJobs = backgroundJobs;
+        _memoryCache = memoryCache;
         _configuration = configuration;
         _environment = environment;
         _errorLog = errorLog;
@@ -91,8 +96,10 @@ public class AuthController : ControllerBase
                 request.UserIdOrEmail,
                 HttpContext.Connection.RemoteIpAddress?.ToString(),
                 ResolveWebBaseUrl());
-            if (result.OutboxId.HasValue)
+            if (result.OutboxId.HasValue
+                && !_memoryCache.TryGetValue(EmailOutboxEnqueueCacheKey, out _))
             {
+                _memoryCache.Set(EmailOutboxEnqueueCacheKey, true, TimeSpan.FromSeconds(2));
                 _backgroundJobs.Enqueue<EmailOutboxProcessor>(job => job.ProcessPendingAsync());
             }
         }

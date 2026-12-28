@@ -599,6 +599,90 @@ public class AuthIdleTimeoutTests
     'utf8'
   );
 
+  await fs.writeFile(
+    path.join(testsDir, 'SecretProtectorTests.cs'),
+    `using System.Security.Cryptography;
+using System.Text;
+
+using __PROJECT__.Infrastructure.Services;
+
+namespace __PROJECT__.Tests;
+
+public class SecretProtectorTests
+{
+    private const string Passphrase = "test-passphrase-32-characters-long";
+
+    [Fact]
+    public void Protect_ProducesV2_AndRoundTrips()
+    {
+        var protectedValue = SecretProtector.Protect("secret-value", Passphrase);
+
+        Assert.StartsWith("enc:v2:", protectedValue);
+        Assert.Equal("secret-value", SecretProtector.Unprotect(protectedValue, Passphrase));
+    }
+
+    [Fact]
+    public void Unprotect_LegacyV1_Works()
+    {
+        var legacy = EncryptLegacyV1("legacy-secret");
+
+        Assert.Equal("legacy-secret", SecretProtector.Unprotect(legacy, Passphrase));
+    }
+
+    [Fact]
+    public void Reencrypt_LegacyV1_ProducesV2()
+    {
+        var legacy = EncryptLegacyV1("legacy-secret");
+
+        var upgraded = SecretProtector.Reencrypt(legacy, Passphrase);
+
+        Assert.StartsWith("enc:v2:", upgraded);
+        Assert.Equal("legacy-secret", SecretProtector.Unprotect(upgraded, Passphrase));
+    }
+
+    [Fact]
+    public void Unprotect_TamperedV2_ReturnsNull()
+    {
+        var protectedValue = SecretProtector.Protect("tamper-value", Passphrase);
+        var payload = Convert.FromBase64String(protectedValue["enc:v2:".Length..]);
+        payload[^1] ^= 0xFF;
+        var tampered = "enc:v2:" + Convert.ToBase64String(payload);
+
+        Assert.Null(SecretProtector.Unprotect(tampered, Passphrase));
+    }
+
+    [Fact]
+    public void Unprotect_WrongPassphrase_ReturnsNull()
+    {
+        var protectedValue = SecretProtector.Protect("secret-value", Passphrase);
+
+        Assert.Null(SecretProtector.Unprotect(protectedValue, "wrong-passphrase-32-characters"));
+    }
+
+    [Fact]
+    public void Protect_EmptyPassphrase_Throws()
+    {
+        Assert.Throws<InvalidOperationException>(() => SecretProtector.Protect("secret-value", " "));
+    }
+
+    private static string EncryptLegacyV1(string value)
+    {
+        using var aes = Aes.Create();
+        aes.Key = SHA256.HashData(Encoding.UTF8.GetBytes(Passphrase));
+        aes.GenerateIV();
+        using var encryptor = aes.CreateEncryptor();
+        var plain = Encoding.UTF8.GetBytes(value);
+        var cipher = encryptor.TransformFinalBlock(plain, 0, plain.Length);
+        var payload = new byte[aes.IV.Length + cipher.Length];
+        Buffer.BlockCopy(aes.IV, 0, payload, 0, aes.IV.Length);
+        Buffer.BlockCopy(cipher, 0, payload, aes.IV.Length, cipher.Length);
+        return "enc:v1:" + Convert.ToBase64String(payload);
+    }
+}
+`.split('__PROJECT__').join(spec.projectName),
+    'utf8'
+  );
+
   const solutionFile = path.join(outputDir, `${spec.projectName}.sln`);
   await runDotnet(
     ['sln', solutionFile, 'add', path.join(testsName, `${testsName}.csproj`)],

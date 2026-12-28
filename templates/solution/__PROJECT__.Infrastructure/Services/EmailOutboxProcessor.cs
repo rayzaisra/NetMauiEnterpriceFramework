@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 using Microsoft.Extensions.Configuration;
 
@@ -13,22 +14,49 @@ namespace __PROJECT__.Infrastructure.Services;
 
 public class EmailOutboxProcessor
 {
+    private const int BatchSize = 20;
+    private static readonly TimeSpan ClaimLockDuration = TimeSpan.FromMinutes(5);
     private static readonly HttpClient HttpClient = new();
+    private static readonly Regex SecretValueRegex = new(
+        @"(?i)\b(password|passwd|pwd|token|refresh_token|access_token|secret|client_secret|authorization|api[_-]?key)\b\s*[:=]\s*[^\s,;]+",
+        RegexOptions.Compiled);
+    private static readonly Regex BearerTokenRegex = new(
+        @"(?i)\bBearer\s+[A-Za-z0-9._\-]+",
+        RegexOptions.Compiled);
+    private static readonly Regex JwtRegex = new(
+        @"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b",
+        RegexOptions.Compiled);
+
     private readonly IUnitOfWork _unitOfWork;
     private readonly IErrorLogService _errorLog;
     private readonly IConfiguration _configuration;
+    private readonly ISecurityPolicyProvider _securityPolicyProvider;
 
-    public EmailOutboxProcessor(IUnitOfWork unitOfWork, IErrorLogService errorLog, IConfiguration configuration)
+    public EmailOutboxProcessor(
+        IUnitOfWork unitOfWork,
+        IErrorLogService errorLog,
+        IConfiguration configuration,
+        ISecurityPolicyProvider securityPolicyProvider)
     {
         _unitOfWork = unitOfWork;
         _errorLog = errorLog;
         _configuration = configuration;
+        _securityPolicyProvider = securityPolicyProvider;
     }
 
     public async Task ProcessPendingAsync()
     {
-        var now = DateTime.UtcNow;
-        var messages = await _unitOfWork.EmailOutbox.GetPendingAsync(now, 20);
+        await _unitOfWork.EmailOutbox.ScrubFinalizedBodiesAsync();
+
+        var policy = await _securityPolicyProvider.GetAsync();
+        var maxAttempts = Math.Clamp(policy.EmailRetryMaxAttempts, 1, 20);
+        var claimId = $"outbox-{Guid.NewGuid():N}";
+        var messages = await _unitOfWork.EmailOutbox.ClaimPendingAsync(
+            claimId,
+            DateTime.UtcNow,
+            BatchSize,
+            ClaimLockDuration,
+            maxAttempts);
 
         if (messages.Count == 0)
         {
@@ -45,8 +73,9 @@ public class EmailOutboxProcessor
 
             if (provider == null)
             {
-                message.status = "AdminFallback";
-                message.last_error = "No active email provider.";
+                SetFinalFallback(message, "No active email provider.");
+                await _unitOfWork.EmailOutbox.UpdateAsync(message);
+                await _unitOfWork.SaveChangesAsync();
                 continue;
             }
 
@@ -68,18 +97,69 @@ public class EmailOutboxProcessor
                 message.status = "Sent";
                 message.sent_at = DateTime.UtcNow;
                 message.last_error = null;
+                message.next_attempt_at = null;
+                message.body_html = null;
+                message.body_text = null;
+                ClearClaim(message);
+                await _unitOfWork.EmailOutbox.UpdateAsync(message);
+                await _unitOfWork.SaveChangesAsync();
             }
             catch (Exception ex)
             {
+                var safeError = SanitizeError(ex);
                 message.attempt_count++;
-                message.status = message.attempt_count >= 3 ? "AdminFallback" : "Failed";
-                message.next_attempt_at = DateTime.UtcNow.AddMinutes(Math.Pow(5, message.attempt_count));
-                message.last_error = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
-                await _errorLog.LogAsync("EmailOutbox", "ERROR", ex);
+                if (message.attempt_count >= maxAttempts)
+                {
+                    SetFinalFallback(message, safeError);
+                }
+                else
+                {
+                    message.status = "Failed";
+                    message.next_attempt_at = DateTime.UtcNow.AddMinutes(
+                        Math.Min(60, Math.Pow(5, message.attempt_count)));
+                    message.last_error = safeError;
+                    ClearClaim(message);
+                }
+
+                await _unitOfWork.EmailOutbox.UpdateAsync(message);
+                await _unitOfWork.SaveChangesAsync();
+                await _errorLog.LogAsync(
+                    "EmailOutbox",
+                    "ERROR",
+                    new InvalidOperationException(safeError));
             }
         }
+    }
 
-        await _unitOfWork.SaveChangesAsync();
+    private static void SetFinalFallback(tb_email_outbox message, string error)
+    {
+        message.status = "AdminFallback";
+        message.next_attempt_at = null;
+        message.last_error = error.Length > 2000 ? error[..2000] : error;
+        message.body_html = null;
+        message.body_text = null;
+        ClearClaim(message);
+    }
+
+    private static void ClearClaim(tb_email_outbox message)
+    {
+        message.claimed_by = null;
+        message.claimed_at = null;
+        message.locked_until = null;
+    }
+
+    private static string SanitizeError(Exception exception)
+    {
+        var message = exception.GetBaseException().Message;
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            message = exception.Message;
+        }
+
+        var redacted = JwtRegex.Replace(message, "[REDACTED_JWT]");
+        redacted = BearerTokenRegex.Replace(redacted, "Bearer [REDACTED]");
+        redacted = SecretValueRegex.Replace(redacted, "$1=[REDACTED]");
+        return redacted.Length > 2000 ? redacted[..2000] : redacted;
     }
 
     internal static async Task SendSmtpAsync(rf_email_provider provider, tb_email_outbox message, string? passPhrase = null)
@@ -89,7 +169,13 @@ public class EmailOutboxProcessor
         var host = GetString(root, "host");
         var port = GetInt(root, "port", 587);
         var username = GetString(root, "username");
-        var password = SecretProtector.Unprotect(GetString(root, "password"), passPhrase);
+        var rawPassword = GetString(root, "password");
+        var password = SecretProtector.Unprotect(rawPassword, passPhrase);
+        if (!string.IsNullOrWhiteSpace(rawPassword) && password == null)
+        {
+            throw new InvalidOperationException("Stored SMTP password could not be decrypted.");
+        }
+
         var fromEmail = provider.from_email ?? GetString(root, "fromEmail");
         if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(fromEmail))
         {
@@ -120,8 +206,16 @@ public class EmailOutboxProcessor
         using var config = JsonDocument.Parse(provider.configuration_json ?? "{}");
         var root = config.RootElement;
         var clientId = GetString(root, "clientId");
-        var clientSecret = SecretProtector.Unprotect(GetString(root, "clientSecret"), passPhrase);
-        var refreshToken = SecretProtector.Unprotect(GetString(root, "refreshToken"), passPhrase);
+        var rawClientSecret = GetString(root, "clientSecret");
+        var rawRefreshToken = GetString(root, "refreshToken");
+        var clientSecret = SecretProtector.Unprotect(rawClientSecret, passPhrase);
+        var refreshToken = SecretProtector.Unprotect(rawRefreshToken, passPhrase);
+        if ((!string.IsNullOrWhiteSpace(rawClientSecret) && clientSecret == null)
+            || (!string.IsNullOrWhiteSpace(rawRefreshToken) && refreshToken == null))
+        {
+            throw new InvalidOperationException("Stored Gmail OAuth secret could not be decrypted.");
+        }
+
         var fromEmail = provider.from_email ?? GetString(root, "fromEmail");
         if (string.IsNullOrWhiteSpace(clientId)
             || string.IsNullOrWhiteSpace(clientSecret)

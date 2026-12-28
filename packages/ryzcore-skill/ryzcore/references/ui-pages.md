@@ -201,8 +201,9 @@ available in both parameter maker and parameter approval.
   temporary parameter payload but must never be exposed in the list, pending
   summary, or approval payload.
 - Password/client-secret/refresh-token values are blank on read. Leaving them
-  blank during an edit preserves the existing encrypted value; entering a new
-  value re-encrypts it.
+  blank during an edit preserves the existing encrypted value and re-encrypts
+  legacy `enc:v1:`/plaintext to AES-GCM `enc:v2:`; entering a new value encrypts
+  it. Tampered secrets fail closed.
 - Template `body_html` and `body_text` use multi-line fields; do not collapse
   them into a single-line text input.
 - `rf_email_provider.id` is an identity key. Parameter approval for a new

@@ -470,18 +470,26 @@ public class ParameterEngineService : IParameterEngineService
                 }
 
                 var password = values.GetValueOrDefault("smtp_password");
-                if (string.IsNullOrWhiteSpace(password))
-                {
-                    password = GetEmailConfigValue(config, "password");
-                }
-                else
+                if (!string.IsNullOrWhiteSpace(password))
                 {
                     password = SecretProtector.Protect(password, passPhrase);
                 }
-
-                if (string.IsNullOrWhiteSpace(password))
+                else
                 {
-                    return Fail("SMTP password is required.");
+                    var existingPassword = GetEmailConfigValue(config, "password");
+                    if (string.IsNullOrWhiteSpace(existingPassword))
+                    {
+                        return Fail("SMTP password is required.");
+                    }
+
+                    try
+                    {
+                        password = SecretProtector.Reencrypt(existingPassword, passPhrase);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        return Fail("Existing SMTP password could not be decrypted. Enter the password again.");
+                    }
                 }
 
                 config["host"] = host;
@@ -496,22 +504,48 @@ public class ParameterEngineService : IParameterEngineService
                 var clientSecret = values.GetValueOrDefault("gmail_client_secret");
                 var refreshToken = values.GetValueOrDefault("gmail_refresh_token");
 
-                if (string.IsNullOrWhiteSpace(clientSecret))
-                {
-                    clientSecret = GetEmailConfigValue(config, "clientSecret");
-                }
-                else
+                if (!string.IsNullOrWhiteSpace(clientSecret))
                 {
                     clientSecret = SecretProtector.Protect(clientSecret, passPhrase);
                 }
-
-                if (string.IsNullOrWhiteSpace(refreshToken))
+                else
                 {
-                    refreshToken = GetEmailConfigValue(config, "refreshToken");
+                    var existingClientSecret = GetEmailConfigValue(config, "clientSecret");
+                    if (string.IsNullOrWhiteSpace(existingClientSecret))
+                    {
+                        return Fail("Gmail Client ID, Client Secret, and Refresh Token are required.");
+                    }
+
+                    try
+                    {
+                        clientSecret = SecretProtector.Reencrypt(existingClientSecret, passPhrase);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        return Fail("Existing Gmail client secret could not be decrypted. Enter the secret again.");
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(refreshToken))
+                {
+                    refreshToken = SecretProtector.Protect(refreshToken, passPhrase);
                 }
                 else
                 {
-                    refreshToken = SecretProtector.Protect(refreshToken, passPhrase);
+                    var existingRefreshToken = GetEmailConfigValue(config, "refreshToken");
+                    if (string.IsNullOrWhiteSpace(existingRefreshToken))
+                    {
+                        return Fail("Gmail Client ID, Client Secret, and Refresh Token are required.");
+                    }
+
+                    try
+                    {
+                        refreshToken = SecretProtector.Reencrypt(existingRefreshToken, passPhrase);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        return Fail("Existing Gmail refresh token could not be decrypted. Enter the token again.");
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(clientId)

@@ -44,6 +44,8 @@ rf_notification_type        notification type/template parameter (BaseEntity, va
 rf_email_provider           email provider parameter (main DB)
 rf_email_template           email template parameter (main DB)
 tb_email_outbox             outbound email queue (main DB)
+tb_export_job               export job ownership/status/expiry (main DB)
+tb_idempotency_key          idempotency replay/response store (main DB)
 tb_password_reset_token     password reset
 rf_*                        reference data
 proc_seq                    sequence helper
@@ -254,12 +256,18 @@ same API host and passes through the normal middleware pipeline.
 Pipeline placement:
 
 ```text
-UseRouting
+ApiExceptionMiddleware
+  -> SecurityHeadersMiddleware
+  -> UseForwardedHeaders (ReverseProxy:Enabled only, trusted allowlist)
+  -> UseHsts (non-Development)
+  -> UseHttpsRedirection
+  -> UseRouting
   -> UseCors
   -> UseAuthentication
   -> ApiActivityMiddleware
-  -> rate limiting
+  -> UseIpRateLimiting
   -> ActiveSessionMiddleware
+  -> PasswordChangeRequiredMiddleware
   -> UseAuthorization
   -> controller / endpoint
 ```
@@ -290,13 +298,30 @@ Behavior:
   excluded.
 - For an authenticated user to be recorded, the middleware must remain after
   `UseAuthentication`.
-- Behind a reverse proxy, configure forwarded headers so `ip_address` is the
-  client address rather than the proxy address.
+- Behind a reverse proxy, enable `ReverseProxy:Enabled` and configure
+  `KnownProxies`/`KnownNetworks` so forwarded headers are trusted only from the
+  proxy; `CurrentUserService` and activity logging use `RemoteIpAddress` after
+  the forwarded-headers middleware, never raw `X-Forwarded-For`/`X-Real-IP`.
+- Rate limit counters use `tb_rate_limit_counter` in the audit database when
+  `IpRateLimiting:DistributedStore:Enabled=true`; expired rows are cleaned by
+  `RateLimitCounterCleanupService`.
 - The feature is configured by `AuditActivity:Enabled`, `QueueCapacity`,
   `BatchSize`, `FlushIntervalSeconds`, and `ExcludedPaths`.
 
 Do not add manual `tb_log_activity` writes in controllers. If a request must be
 excluded, add a narrow path exclusion rather than disabling logging globally.
+
+### Email outbox, tokens, and secrets
+
+- Claim `tb_email_outbox` rows atomically (`UPDLOCK/READPAST`, status
+  `Processing`, `claimed_by/claimed_at/locked_until`) before sending; retry up
+  to `TRETRYMAX`.
+- Scrub `body_html`/`body_text` when status becomes `Sent` or final
+  `AdminFallback`; never store raw reset/activation links or tokens in
+  `AdminFallback`/notification/audit. `last_error` is redacted and truncated.
+- `rf_email_provider.configuration_json` secrets use `SecretProtector` AES-GCM
+  `enc:v2:` (legacy `enc:v1:` remains readable); leaving a secret blank on edit
+  preserves and re-encrypts it; tamper/wrong passphrase fails closed.
 
 ## Repository, Unit of Work, and query services
 

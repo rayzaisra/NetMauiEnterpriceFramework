@@ -32,6 +32,8 @@ public class UnitOfWork : IUnitOfWork
     private IEmailProviderRepository? _emailProviders;
     private IRfDefaultValueRepository? _defaultValues;
     private IUmUserPasswordHistoryRepository? _userPasswordHistory;
+    private IExportJobRepository? _exportJobs;
+    private IIdempotencyKeyRepository? _idempotencyKeys;
 
     public UnitOfWork(__PROJECT__DbContext context) => _context = context;
 
@@ -55,6 +57,8 @@ public class UnitOfWork : IUnitOfWork
     public IEmailProviderRepository EmailProviders => _emailProviders ??= new EmailProviderRepository(_context);
     public IRfDefaultValueRepository DefaultValues => _defaultValues ??= new RfDefaultValueRepository(_context);
     public IUmUserPasswordHistoryRepository UserPasswordHistory => _userPasswordHistory ??= new UmUserPasswordHistoryRepository(_context);
+    public IExportJobRepository ExportJobs => _exportJobs ??= new ExportJobRepository(_context);
+    public IIdempotencyKeyRepository IdempotencyKeys => _idempotencyKeys ??= new IdempotencyKeyRepository(_context);
 
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
         => _context.SaveChangesAsync(cancellationToken);

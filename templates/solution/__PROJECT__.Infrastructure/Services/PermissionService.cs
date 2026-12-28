@@ -48,9 +48,16 @@ public class PermissionService : IPermissionService
             return false;
         }
 
-        if (isSuperAdmin || menuUniques.Length == 0)
+        if (isSuperAdmin)
         {
             return true;
+        }
+
+        // Fail-closed: non-superadmin actions must name at least one menu.
+        // There are no global menu-less actions currently exempted.
+        if (menuUniques == null || menuUniques.Length == 0)
+        {
+            return false;
         }
 
         var codes = menuUniques
@@ -59,7 +66,7 @@ public class PermissionService : IPermissionService
             .ToArray();
         if (codes.Length == 0)
         {
-            return true;
+            return false;
         }
 
         return await (from mapping in _context.um_group_menu
@@ -122,5 +129,70 @@ public class PermissionService : IPermissionService
                             && menu.isDeleted != true
                             && menu.menu_url == screenId
                       select mapping.id).AnyAsync();
+    }
+
+    public async Task<bool> HasReportAccessAsync(string reportId, PermissionAction action)
+    {
+        if (string.IsNullOrWhiteSpace(reportId))
+        {
+            return false;
+        }
+
+        var userId = _currentUser.UserId;
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return false;
+        }
+
+        var role = await _context.um_user_group
+            .FirstOrDefaultAsync(e => e.user_id == userId && e.isActive != false && e.isDeleted != true);
+        if (role == null || string.IsNullOrWhiteSpace(role.group_id))
+        {
+            return false;
+        }
+
+        var isSuperAdmin = string.Equals(
+            role.group_id,
+            Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE,
+            StringComparison.Ordinal);
+
+        if (!PermissionRules.Can(
+                isSuperAdmin,
+                role.can_add_edit,
+                role.can_delete,
+                role.can_read_only,
+                action))
+        {
+            return false;
+        }
+
+        if (isSuperAdmin)
+        {
+            return true;
+        }
+
+        return await _context.rf_group_access_report_set.AnyAsync(e =>
+            e.group_id == role.group_id
+            && e.report_set_id == reportId
+            && e.isActive != false
+            && e.isDeleted != true
+            && e.statusApproval == Const.StatusApproval.APPROVED);
+    }
+
+    public async Task<bool> IsSuperAdminAsync(
+        string? userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return false;
+        }
+
+        return await _context.um_user_group.AnyAsync(
+            e => e.user_id == userId
+                 && e.group_id == Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE
+                 && e.isActive != false
+                 && e.isDeleted != true,
+            cancellationToken);
     }
 }

@@ -80,8 +80,9 @@ public class AccountActivationService : IAccountActivationService
             provider_type = canEmail ? provider!.provider_type : null,
             recipient = user.email ?? string.Empty,
             subject = subject,
-            body_html = body,
-            body_text = text,
+            // AdminFallback must never retain activation link/token in the outbox.
+            body_html = canEmail ? body : null,
+            body_text = canEmail ? text : null,
             reference_type = "ACCOUNT_ACTIVATION",
             reference_id = user.user_id,
             status = canEmail ? "Pending" : "AdminFallback",

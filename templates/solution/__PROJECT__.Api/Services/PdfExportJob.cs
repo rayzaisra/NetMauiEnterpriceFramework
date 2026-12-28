@@ -1,12 +1,16 @@
 using System.Globalization;
 
+using Microsoft.Extensions.Options;
+
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
 
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Dynamic;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Options;
 
 namespace __PROJECT__.Api.Services;
 
@@ -15,58 +19,76 @@ public class PdfExportJob
     private readonly IDynamicEngineService _dynamicEngine;
     private readonly INotificationService _notificationService;
     private readonly IErrorLogService _errorLog;
+    private readonly IExportJobService _exportJobs;
     private readonly IWebHostEnvironment _environment;
     private readonly ILogger<PdfExportJob> _logger;
+    private readonly int _maxExportRows;
 
     public PdfExportJob(
         IDynamicEngineService dynamicEngine,
         INotificationService notificationService,
         IErrorLogService errorLog,
+        IExportJobService exportJobs,
         IWebHostEnvironment environment,
+        IOptions<ExportOptions> options,
         ILogger<PdfExportJob> logger)
     {
         _dynamicEngine = dynamicEngine;
         _notificationService = notificationService;
         _errorLog = errorLog;
+        _exportJobs = exportJobs;
         _environment = environment;
         _logger = logger;
+        _maxExportRows = Math.Min(options.Value.EffectiveMaxExportRows, 5000);
     }
 
-    public async Task ExportReportAsync(string reportId, DynamicLoadRequestDto request, string userId, string fileName)
+    public async Task ExportReportAsync(string reportId, DynamicLoadRequestDto request, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
-            var (columns, rows) = await LoadReportRowsAsync(reportId, request, userId);
+            var (columns, rows) = await LoadReportRowsAsync(reportId, request, userId, _maxExportRows);
             WritePdf(fileName, reportId, columns, rows);
-            await _notificationService.CreateAsync(
+            await _exportJobs.MarkCompletedAsync(jobId);
+            await NotifyReadyAsync(
                 userId,
-                "PDF export ready",
                 $"Report {reportId} PDF is ready to download.",
-                $"/api/export/download/{fileName}",
-                NotificationTypeIds.Export);
+                fileName,
+                jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             _logger.LogError(ex, "Report PDF export failed for {ReportId}", reportId);
             await _errorLog.LogAsync("ExportPdfReport", "ERROR", ex, userId);
         }
     }
 
-    public async Task ExportScreenAsync(string screenId, DynamicLoadRequestDto request, string userId, string fileName)
+    public async Task ExportScreenAsync(string screenId, DynamicLoadRequestDto request, string userId, Guid jobId, string fileName)
     {
+        if (!await _exportJobs.TryMarkProcessingAsync(jobId))
+        {
+            return;
+        }
+
         try
         {
-            var (columns, rows) = await LoadScreenRowsAsync(screenId, request, userId);
+            var (columns, rows) = await LoadScreenRowsAsync(screenId, request, userId, _maxExportRows);
             WritePdf(fileName, screenId, columns, rows);
-            await _notificationService.CreateAsync(
+            await _exportJobs.MarkCompletedAsync(jobId);
+            await NotifyReadyAsync(
                 userId,
-                "PDF export ready",
                 $"Screen {screenId} PDF is ready to download.",
-                $"/api/export/download/{fileName}",
-                NotificationTypeIds.Export);
+                fileName,
+                jobId);
         }
         catch (Exception ex)
         {
+            await _exportJobs.MarkFailedAsync(jobId);
             _logger.LogError(ex, "Screen PDF export failed for {ScreenId}", screenId);
             await _errorLog.LogAsync("ExportPdfScreen", "ERROR", ex, userId);
         }
@@ -75,7 +97,8 @@ public class PdfExportJob
     private async Task<(List<string> Columns, List<Dictionary<string, object>> Rows)> LoadReportRowsAsync(
         string reportId,
         DynamicLoadRequestDto request,
-        string userId)
+        string userId,
+        int maxRows)
     {
         var rows = new List<Dictionary<string, object>>();
         var columns = new List<string>();
@@ -86,8 +109,19 @@ public class PdfExportJob
             request.PageNumber = page;
             request.PageSize = 200;
             var result = await _dynamicEngine.LoadReportAsUserAsync(reportId, request, userId);
+            if (result.TotalCount > maxRows)
+            {
+                throw new InvalidOperationException(
+                    $"Export exceeds the maximum of {maxRows} rows.");
+            }
+
             columns = result.Columns;
             rows.AddRange(result.Rows);
+            if (rows.Count > maxRows)
+            {
+                throw new InvalidOperationException(
+                    $"Export exceeds the maximum of {maxRows} rows.");
+            }
 
             if (rows.Count >= result.TotalCount || result.Rows.Count == 0)
             {
@@ -103,7 +137,8 @@ public class PdfExportJob
     private async Task<(List<string> Columns, List<Dictionary<string, object>> Rows)> LoadScreenRowsAsync(
         string screenId,
         DynamicLoadRequestDto request,
-        string userId)
+        string userId,
+        int maxRows)
     {
         var rows = new List<Dictionary<string, object>>();
         var columns = new List<string>();
@@ -114,8 +149,19 @@ public class PdfExportJob
             request.PageNumber = page;
             request.PageSize = 200;
             var result = await _dynamicEngine.LoadScreenAsUserAsync(screenId, request, userId);
+            if (result.TotalCount > maxRows)
+            {
+                throw new InvalidOperationException(
+                    $"Export exceeds the maximum of {maxRows} rows.");
+            }
+
             columns = result.Columns;
             rows.AddRange(result.Rows);
+            if (rows.Count > maxRows)
+            {
+                throw new InvalidOperationException(
+                    $"Export exceeds the maximum of {maxRows} rows.");
+            }
 
             if (rows.Count >= result.TotalCount || result.Rows.Count == 0)
             {
@@ -134,12 +180,16 @@ public class PdfExportJob
         List<string> columns,
         List<Dictionary<string, object>> rows)
     {
+        var exportColumns = columns
+            .Where(column => !ExportSanitizer.IsSensitiveColumn(column))
+            .ToList();
+
         var exportsPath = Path.Combine(_environment.ContentRootPath, "exports");
         Directory.CreateDirectory(exportsPath);
         var finalPath = Path.Combine(exportsPath, fileName);
         var temporaryPath = finalPath + ".tmp.pdf";
-        var pageSize = columns.Count > 18 ? PageSizes.A3.Landscape() : PageSizes.A4.Landscape();
-        var fontSize = columns.Count switch
+        var pageSize = exportColumns.Count > 18 ? PageSizes.A3.Landscape() : PageSizes.A4.Landscape();
+        var fontSize = exportColumns.Count switch
         {
             <= 6 => 8f,
             <= 10 => 7f,
@@ -148,67 +198,79 @@ public class PdfExportJob
             _ => 4.5f,
         };
 
-        Document.Create(container =>
+        try
         {
-            container.Page(page =>
+            Document.Create(container =>
             {
-                page.Size(pageSize);
-                page.Margin(20);
-                page.DefaultTextStyle(style => style.FontSize(fontSize));
-
-                page.Header().Column(header =>
+                container.Page(page =>
                 {
-                    header.Item().Text(title).FontSize(16).SemiBold();
-                    header.Item().Text($"{rows.Count} row(s) • generated {DateTime.Now:yyyy-MM-dd HH:mm}")
-                        .FontSize(8)
-                        .FontColor(Colors.Grey.Darken1);
-                });
+                    page.Size(pageSize);
+                    page.Margin(20);
+                    page.DefaultTextStyle(style => style.FontSize(fontSize));
 
-                page.Content().PaddingVertical(8).Table(table =>
-                {
-                    table.ColumnsDefinition(columnsDefinition =>
+                    page.Header().Column(header =>
                     {
-                        foreach (var _ in columns)
+                        header.Item().Text(title).FontSize(16).SemiBold();
+                        header.Item().Text($"{rows.Count} row(s) - generated {DateTime.Now:yyyy-MM-dd HH:mm}")
+                            .FontSize(8)
+                            .FontColor(Colors.Grey.Darken1);
+                    });
+
+                    page.Content().PaddingVertical(8).Table(table =>
+                    {
+                        table.ColumnsDefinition(columnsDefinition =>
                         {
-                            columnsDefinition.RelativeColumn();
+                            foreach (var _ in exportColumns)
+                            {
+                                columnsDefinition.RelativeColumn();
+                            }
+                        });
+
+                        table.Header(header =>
+                        {
+                            foreach (var column in exportColumns)
+                            {
+                                header.Cell()
+                                    .Background(Colors.Grey.Lighten3)
+                                    .Padding(3)
+                                    .Text(column)
+                                    .SemiBold();
+                            }
+                        });
+
+                        foreach (var row in rows)
+                        {
+                            foreach (var column in exportColumns)
+                            {
+                                table.Cell()
+                                    .BorderBottom(0.5f)
+                                    .BorderColor(Colors.Grey.Lighten2)
+                                    .Padding(3)
+                                    .Text(FormatValue(row.GetValueOrDefault(column)));
+                            }
                         }
                     });
 
-                    table.Header(header =>
+                    page.Footer().AlignRight().Text(text =>
                     {
-                        foreach (var column in columns)
-                        {
-                            header.Cell()
-                                .Background(Colors.Grey.Lighten3)
-                                .Padding(3)
-                                .Text(column)
-                                .SemiBold();
-                        }
+                        text.CurrentPageNumber();
+                        text.Span(" / ");
+                        text.TotalPages();
                     });
-
-                    foreach (var row in rows.Take(5000))
-                    {
-                        foreach (var column in columns)
-                        {
-                            table.Cell()
-                                .BorderBottom(0.5f)
-                                .BorderColor(Colors.Grey.Lighten2)
-                                .Padding(3)
-                                .Text(FormatValue(row.GetValueOrDefault(column)));
-                        }
-                    }
                 });
+            }).GeneratePdf(temporaryPath);
 
-                page.Footer().AlignRight().Text(text =>
-                {
-                    text.CurrentPageNumber();
-                    text.Span(" / ");
-                    text.TotalPages();
-                });
-            });
-        }).GeneratePdf(temporaryPath);
+            System.IO.File.Move(temporaryPath, finalPath, overwrite: true);
+        }
+        catch
+        {
+            if (System.IO.File.Exists(temporaryPath))
+            {
+                System.IO.File.Delete(temporaryPath);
+            }
 
-        System.IO.File.Move(temporaryPath, finalPath, overwrite: true);
+            throw;
+        }
     }
 
     private static string FormatValue(object? value) => value switch
@@ -218,4 +280,22 @@ public class PdfExportJob
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty,
         _ => value.ToString() ?? string.Empty,
     };
+
+    private async Task NotifyReadyAsync(string userId, string message, string fileName, Guid jobId)
+    {
+        try
+        {
+            await _notificationService.CreateAsync(
+                userId,
+                "PDF export ready",
+                message,
+                $"/api/export/download/{fileName}",
+                NotificationTypeIds.Export);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Notification failed for export job {JobId}.", jobId);
+            await _errorLog.LogAsync("ExportNotification", "ERROR", ex, userId);
+        }
+    }
 }

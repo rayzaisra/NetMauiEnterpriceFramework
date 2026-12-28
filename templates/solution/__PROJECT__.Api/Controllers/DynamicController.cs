@@ -185,6 +185,11 @@ public class DynamicController : ControllerBase
     [HttpGet("report/{reportId}")]
     public async Task<IActionResult> GetReport(string reportId)
     {
+        if (!await _permissions.HasReportAccessAsync(reportId, PermissionAction.Load))
+        {
+            return Forbid();
+        }
+
         var report = await _dynamicService.GetReportAsync(reportId);
         return report == null
             ? NotFound(ApiResponseFactory.NotFound<DynamicReportDto>("Report not found."))
@@ -194,6 +199,11 @@ public class DynamicController : ControllerBase
     [HttpPost("report/{reportId}/load")]
     public async Task<IActionResult> LoadReport(string reportId, [FromBody] DynamicLoadRequestDto request)
     {
+        if (!await _permissions.HasReportAccessAsync(reportId, PermissionAction.Load))
+        {
+            return Forbid();
+        }
+
         try
         {
             var result = await _dynamicService.LoadReportAsync(reportId, request);

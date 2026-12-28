@@ -1,3 +1,7 @@
+using System.Data;
+using System.Data.Common;
+
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 using __PROJECT__.Application.Interfaces.Repositories;
@@ -385,6 +389,12 @@ public class EmailOutboxRepository : IEmailOutboxRepository
     public Task AddAsync(tb_email_outbox entity, CancellationToken cancellationToken = default)
         => _context.tb_email_outbox.AddAsync(entity, cancellationToken).AsTask();
 
+    public Task UpdateAsync(tb_email_outbox entity, CancellationToken cancellationToken = default)
+    {
+        _context.tb_email_outbox.Update(entity);
+        return Task.CompletedTask;
+    }
+
     public Task<List<tb_email_outbox>> GetPendingAsync(
         DateTime now,
         int maxItems,
@@ -396,6 +406,116 @@ public class EmailOutboxRepository : IEmailOutboxRepository
             .OrderBy(e => e.created_date)
             .Take(maxItems)
             .ToListAsync(cancellationToken);
+
+    public async Task<List<tb_email_outbox>> ClaimPendingAsync(
+        string claimId,
+        DateTime nowUtc,
+        int maxItems,
+        TimeSpan lockDuration,
+        int maxAttempts,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new List<tb_email_outbox>();
+        if (maxItems <= 0 || maxAttempts <= 0)
+        {
+            return result;
+        }
+
+        var connection = _context.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                ;WITH Due AS (
+                    SELECT TOP (@maxItems) *
+                    FROM [dbo].[tb_email_outbox] WITH (UPDLOCK, READPAST, ROWLOCK)
+                    WHERE [status] IN ('Pending', 'Failed')
+                      AND ([next_attempt_at] IS NULL OR [next_attempt_at] <= @now)
+                      AND [attempt_count] < @maxAttempts
+                      AND ([locked_until] IS NULL OR [locked_until] <= @now)
+                    ORDER BY [created_date], [id]
+                )
+                UPDATE Due
+                SET [status] = 'Processing',
+                    [claimed_by] = @claimId,
+                    [claimed_at] = @now,
+                    [locked_until] = @lockedUntil
+                OUTPUT inserted.[id], inserted.[provider_type], inserted.[recipient], inserted.[subject],
+                       inserted.[body_html], inserted.[body_text], inserted.[reference_type], inserted.[reference_id],
+                       inserted.[status], inserted.[attempt_count], inserted.[next_attempt_at], inserted.[sent_at],
+                       inserted.[last_error], inserted.[created_date], inserted.[claimed_by], inserted.[claimed_at],
+                       inserted.[locked_until];
+                """;
+
+            command.Parameters.Add(new SqlParameter("@maxItems", SqlDbType.Int) { Value = maxItems });
+            command.Parameters.Add(new SqlParameter("@now", SqlDbType.DateTime2) { Value = nowUtc });
+            command.Parameters.Add(new SqlParameter("@maxAttempts", SqlDbType.Int) { Value = maxAttempts });
+            command.Parameters.Add(new SqlParameter("@claimId", SqlDbType.NVarChar, 100) { Value = claimId });
+            command.Parameters.Add(new SqlParameter("@lockedUntil", SqlDbType.DateTime2)
+            {
+                Value = nowUtc.Add(lockDuration),
+            });
+
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                result.Add(new tb_email_outbox
+                {
+                    id = reader.GetGuid(0),
+                    provider_type = ReadNullableString(reader, 1),
+                    recipient = reader.GetString(2),
+                    subject = reader.GetString(3),
+                    body_html = ReadNullableString(reader, 4),
+                    body_text = ReadNullableString(reader, 5),
+                    reference_type = ReadNullableString(reader, 6),
+                    reference_id = ReadNullableString(reader, 7),
+                    status = reader.GetString(8),
+                    attempt_count = reader.GetInt32(9),
+                    next_attempt_at = ReadNullableDateTime(reader, 10),
+                    sent_at = ReadNullableDateTime(reader, 11),
+                    last_error = ReadNullableString(reader, 12),
+                    created_date = ReadNullableDateTime(reader, 13),
+                    claimed_by = ReadNullableString(reader, 14),
+                    claimed_at = ReadNullableDateTime(reader, 15),
+                    locked_until = ReadNullableDateTime(reader, 16),
+                });
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await connection.CloseAsync();
+            }
+        }
+
+        return result
+            .OrderBy(e => e.created_date)
+            .ThenBy(e => e.id)
+            .ToList();
+    }
+
+    public Task<int> ScrubFinalizedBodiesAsync(CancellationToken cancellationToken = default)
+        => _context.tb_email_outbox
+            .Where(e => (e.status == "Sent" || e.status == "AdminFallback")
+                        && (e.body_html != null || e.body_text != null))
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(e => e.body_html, (string?)null)
+                    .SetProperty(e => e.body_text, (string?)null),
+                cancellationToken);
+
+    private static string? ReadNullableString(DbDataReader reader, int ordinal)
+        => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+
+    private static DateTime? ReadNullableDateTime(DbDataReader reader, int ordinal)
+        => reader.IsDBNull(ordinal) ? null : reader.GetDateTime(ordinal);
 }
 
 public class EmailProviderRepository : IEmailProviderRepository

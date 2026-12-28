@@ -44,12 +44,8 @@ public class CurrentUserService : ICurrentUserService
             var context = _httpContextAccessor.HttpContext;
             if (context == null) return null;
 
-            var forwarded = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(forwarded))
-            {
-                return forwarded.Split(',').First().Trim();
-            }
-
+            // Only trust headers already processed by ForwardedHeadersMiddleware
+            // for explicitly configured proxies; never parse X-Forwarded-For here.
             return context.Connection.RemoteIpAddress?.ToString();
         }
     }

@@ -8,6 +8,7 @@ using ClosedXML.Excel;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Dynamic;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.Interfaces;
@@ -405,14 +406,11 @@ public class DynamicEngineService : IDynamicEngineService
         var rows = await ExecuteRowsAsync(query, queryParam, fields, values);
         var columns = rows.FirstOrDefault()?.Keys.ToList() ?? new List<string>();
         var builder = new StringBuilder();
-        builder.AppendLine(string.Join("|", columns));
+        builder.AppendLine(string.Join("|", columns.Select(ExportSanitizer.SanitizeFormula)));
         foreach (var row in rows)
         {
             builder.AppendLine(string.Join("|", columns.Select(column =>
-                (Convert.ToString(row.GetValueOrDefault(column), CultureInfo.InvariantCulture) ?? string.Empty)
-                    .Replace("|", "/", StringComparison.Ordinal)
-                    .Replace("\r", " ", StringComparison.Ordinal)
-                    .Replace("\n", " ", StringComparison.Ordinal))));
+                ExportSanitizer.SanitizeTextValue(row.GetValueOrDefault(column)))));
         }
 
         return new DynamicExportResultDto
@@ -432,10 +430,9 @@ public class DynamicEngineService : IDynamicEngineService
             return false;
         }
 
-        var groupId = await _context.um_user_group
-            .Where(e => e.user_id == userId && e.isDeleted != true)
-            .Select(e => e.group_id)
-            .FirstOrDefaultAsync();
+        var role = await _context.um_user_group
+            .FirstOrDefaultAsync(e => e.user_id == userId && e.isActive != false && e.isDeleted != true);
+        var groupId = role?.group_id;
         if (string.IsNullOrWhiteSpace(groupId))
         {
             return false;
@@ -580,14 +577,17 @@ public class DynamicEngineService : IDynamicEngineService
             return false;
         }
 
-        var group = await _context.um_user_group
-            .Where(e => e.user_id == userId && e.isDeleted != true)
-            .Select(e => e.group_id)
-            .FirstOrDefaultAsync();
-
+        var role = await _context.um_user_group
+            .FirstOrDefaultAsync(e => e.user_id == userId && e.isActive != false && e.isDeleted != true);
+        var group = role?.group_id;
         if (string.IsNullOrWhiteSpace(group))
         {
             return false;
+        }
+
+        if (string.Equals(group, Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE, StringComparison.Ordinal))
+        {
+            return true;
         }
 
         return await _context.rf_group_access_report_set.AnyAsync(e =>

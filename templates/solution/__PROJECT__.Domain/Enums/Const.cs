@@ -35,4 +35,12 @@ public static class Const
         public const string SECOND_PARENT = "B";
         public const string CHILD = "D";
     }
+
+    public static class ExportJobStatus
+    {
+        public const string QUEUED = "Queued";
+        public const string PROCESSING = "Processing";
+        public const string COMPLETED = "Completed";
+        public const string FAILED = "Failed";
+    }
 }
