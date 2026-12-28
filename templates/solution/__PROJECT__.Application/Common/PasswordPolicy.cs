@@ -2,11 +2,11 @@ namespace __PROJECT__.Application.Common;
 
 public static class PasswordPolicy
 {
-    public static string? Validate(string? password)
+    public static string? Validate(string? password, string? username = null)
     {
-        if (string.IsNullOrWhiteSpace(password) || password.Length < 8)
+        if (string.IsNullOrWhiteSpace(password) || password.Length < 12)
         {
-            return "Password must be at least 8 characters.";
+            return "Password must be at least 12 characters.";
         }
 
         if (!password.Any(char.IsUpper))
@@ -27,6 +27,12 @@ public static class PasswordPolicy
         if (password.All(char.IsLetterOrDigit))
         {
             return "Password must contain a special character.";
+        }
+
+        if (!string.IsNullOrWhiteSpace(username)
+            && string.Equals(password, username.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return "Password must not be the same as the username.";
         }
 
         return null;

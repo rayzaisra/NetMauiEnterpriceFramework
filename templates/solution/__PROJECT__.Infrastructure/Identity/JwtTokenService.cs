@@ -34,6 +34,13 @@ public class JwtTokenService : IJWTService
     }
 
     public string GenerateAccessToken(um_user_app user, IEnumerable<string> roles, string sessionId)
+        => GenerateAccessToken(user, roles, sessionId, passwordChangeRequired: false);
+
+    public string GenerateAccessToken(
+        um_user_app user,
+        IEnumerable<string> roles,
+        string sessionId,
+        bool passwordChangeRequired)
     {
         var claims = new List<Claim>
         {
@@ -42,6 +49,11 @@ public class JwtTokenService : IJWTService
             new(ClaimTypes.Name, user.full_name ?? user.user_id),
             new("session_id", sessionId),
         };
+
+        if (passwordChangeRequired)
+        {
+            claims.Add(new Claim("password_change_required", "1"));
+        }
 
         foreach (var role in roles.Where(r => !string.IsNullOrWhiteSpace(r)))
         {

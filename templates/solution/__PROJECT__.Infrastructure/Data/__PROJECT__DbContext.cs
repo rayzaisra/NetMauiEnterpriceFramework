@@ -68,6 +68,13 @@ public class __PROJECT__DbContext : DbContext
     public DbSet<tb_email_outbox> tb_email_outbox => Set<tb_email_outbox>();
     public DbSet<tb_password_reset_token> tb_password_reset_token => Set<tb_password_reset_token>();
 
+    public DbSet<um_user_password_history> um_user_password_history => Set<um_user_password_history>();
+    public DbSet<tb_login_2fa_challenge> tb_login_2fa_challenge => Set<tb_login_2fa_challenge>();
+    public DbSet<um_user_browser_session> um_user_browser_session => Set<um_user_browser_session>();
+    public DbSet<um_user_webauthn_credential> um_user_webauthn_credential => Set<um_user_webauthn_credential>();
+    public DbSet<tb_export_job> tb_export_job => Set<tb_export_job>();
+    public DbSet<tb_idempotency_key> tb_idempotency_key => Set<tb_idempotency_key>();
+
     public override int SaveChanges()
     {
         var auditRecords = CaptureAuditRecords();
@@ -233,6 +240,7 @@ public class __PROJECT__DbContext : DbContext
         ConfigureNotifications(modelBuilder);
         ConfigureReferences(modelBuilder);
         ConfigureEmailAndReset(modelBuilder);
+        ConfigureSecurityHardening(modelBuilder);
 
         modelBuilder.Entity<proc_seq>().HasKey(e => e.id);
     }
@@ -254,8 +262,16 @@ public class __PROJECT__DbContext : DbContext
 
         modelBuilder.Entity<tb_parameter_system_detail>()
             .HasKey(e => new { e.table_name, e.field_name, e.order_seq });
+        modelBuilder.Entity<tb_parameter_system_detail>()
+            .Property(e => e.row_version).IsRowVersion();
 
         modelBuilder.Entity<tb_parameter_sytem_temporary>().HasKey(e => e.id);
+        modelBuilder.Entity<tb_parameter_sytem_temporary>()
+            .HasIndex(e => new { e.table_name, e.key_hash })
+            .IsUnique()
+            .HasFilter("[key_hash] IS NOT NULL");
+        modelBuilder.Entity<tb_parameter_sytem_temporary>()
+            .Property(e => e.row_version).IsRowVersion();
 
         modelBuilder.Entity<tb_parameter_sytem_temporary_detail>()
             .HasKey(e => new { e.tb_parameter_sytem_temporary_id, e.column_name });
@@ -276,9 +292,11 @@ public class __PROJECT__DbContext : DbContext
     private static void ConfigureUsers(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<um_user_app>().HasKey(e => e.user_id);
+        modelBuilder.Entity<um_user_app>().Property(e => e.row_version).IsRowVersion();
         modelBuilder.Entity<um_user_group>().HasKey(e => e.user_id);
         modelBuilder.Entity<um_group_app>().HasKey(e => e.group_id);
         modelBuilder.Entity<um_user_app_flag>().HasKey(e => e.user_id);
+        modelBuilder.Entity<um_user_app_flag>().Property(e => e.row_version).IsRowVersion();
         modelBuilder.Entity<um_user_app_session>().HasKey(e => e.user_id);
         modelBuilder.Entity<um_user_refresh_token>().HasKey(e => e.id);
         modelBuilder.Entity<um_user_audit_trail>().HasKey(e => e.id);
@@ -287,7 +305,9 @@ public class __PROJECT__DbContext : DbContext
             .HasKey(e => new { e.um_user_audit_trail_id, e.column_name });
 
         modelBuilder.Entity<temp_user_app_pending>().HasKey(e => e.id);
+        modelBuilder.Entity<temp_user_app_pending>().HasIndex(e => e.user_id).IsUnique();
         modelBuilder.Entity<temp_group_app_pending>().HasKey(e => e.id);
+        modelBuilder.Entity<temp_group_app_pending>().HasIndex(e => e.group_id).IsUnique();
         modelBuilder.Entity<temp_reset_password>().HasKey(e => e.user_id);
 
         modelBuilder.Entity<um_user_app_flag>()
@@ -307,6 +327,7 @@ public class __PROJECT__DbContext : DbContext
     {
         modelBuilder.Entity<um_menu>().HasKey(e => e.id);
         modelBuilder.Entity<um_menu>().HasIndex(e => e.menu_unique).IsUnique();
+        modelBuilder.Entity<um_menu>().Property(e => e.row_version).IsRowVersion();
         modelBuilder.Entity<um_group_menu>().HasKey(e => e.id);
 
         modelBuilder.Entity<um_group_menu>()
@@ -320,6 +341,7 @@ public class __PROJECT__DbContext : DbContext
     private static void ConfigureScreensAndReports(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<tb_screen_menu>().HasKey(e => e.id);
+        modelBuilder.Entity<tb_screen_menu>().Property(e => e.row_version).IsRowVersion();
         modelBuilder.Entity<tb_screen_menu_child>().HasKey(e => e.screen_menu_child_id);
         modelBuilder.Entity<tb_screen_menu_import_excel_process>().HasKey(e => e.screen_menu_import_excel_process_id);
         modelBuilder.Entity<tb_report_set>().HasKey(e => e.id);
@@ -361,7 +383,9 @@ public class __PROJECT__DbContext : DbContext
         modelBuilder.Entity<rf_email_template>().HasKey(e => e.template_key);
         modelBuilder.Entity<tb_email_outbox>().HasKey(e => e.id);
         modelBuilder.Entity<tb_email_outbox>().HasIndex(e => new { e.status, e.next_attempt_at });
+        modelBuilder.Entity<tb_email_outbox>().HasIndex(e => new { e.status, e.locked_until });
         modelBuilder.Entity<tb_password_reset_token>().HasKey(e => e.id);
+        modelBuilder.Entity<tb_password_reset_token>().Property(e => e.purpose).HasDefaultValue("RESET");
         modelBuilder.Entity<tb_password_reset_token>().HasIndex(e => e.token_hash).IsUnique();
         modelBuilder.Entity<tb_password_reset_token>().HasIndex(e => e.user_id);
     }
@@ -369,9 +393,44 @@ public class __PROJECT__DbContext : DbContext
     private static void ConfigureReferences(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<rf_default_value>().HasKey(e => e.def_code);
+        modelBuilder.Entity<rf_default_value>().Property(e => e.row_version).IsRowVersion();
         modelBuilder.Entity<rf_files_upload_type>().HasKey(e => e.files_upload_type_code);
         modelBuilder.Entity<rf_group_access_report_set>().HasKey(e => e.id);
         modelBuilder.Entity<rf_message>().HasKey(e => e.message_code);
+    }
+
+    private static void ConfigureSecurityHardening(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<um_user_password_history>().HasKey(e => e.id);
+        modelBuilder.Entity<um_user_password_history>()
+            .HasIndex(e => new { e.user_id, e.created_date });
+
+        modelBuilder.Entity<tb_login_2fa_challenge>().HasKey(e => e.id);
+        modelBuilder.Entity<tb_login_2fa_challenge>().HasIndex(e => e.user_id);
+        modelBuilder.Entity<tb_login_2fa_challenge>().HasIndex(e => e.challenge_hash).IsUnique();
+        modelBuilder.Entity<tb_login_2fa_challenge>().HasIndex(e => e.expires_at);
+
+        modelBuilder.Entity<um_user_browser_session>().HasKey(e => e.id);
+        modelBuilder.Entity<um_user_browser_session>()
+            .HasIndex(e => e.browser_id)
+            .IsUnique()
+            .HasFilter("[is_active] = 1");
+        modelBuilder.Entity<um_user_browser_session>().HasIndex(e => e.user_id);
+        modelBuilder.Entity<um_user_browser_session>().HasIndex(e => e.session_id);
+
+        modelBuilder.Entity<um_user_webauthn_credential>().HasKey(e => e.id);
+        modelBuilder.Entity<um_user_webauthn_credential>().HasIndex(e => e.credential_id).IsUnique();
+        modelBuilder.Entity<um_user_webauthn_credential>().HasIndex(e => e.user_id);
+
+        modelBuilder.Entity<tb_export_job>().HasKey(e => e.id);
+        modelBuilder.Entity<tb_export_job>().HasIndex(e => new { e.user_id, e.status });
+        modelBuilder.Entity<tb_export_job>().HasIndex(e => e.expires_date);
+
+        modelBuilder.Entity<tb_idempotency_key>().HasKey(e => e.id);
+        modelBuilder.Entity<tb_idempotency_key>()
+            .HasIndex(e => new { e.user_id, e.method, e.path, e.key })
+            .IsUnique();
+        modelBuilder.Entity<tb_idempotency_key>().HasIndex(e => e.expires_date);
     }
 
     private sealed record AuditRecord(tb_audit_trail Header, List<tb_audit_trail_detail> Details);

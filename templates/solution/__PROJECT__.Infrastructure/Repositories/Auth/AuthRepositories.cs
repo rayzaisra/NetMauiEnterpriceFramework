@@ -151,6 +151,23 @@ public class UmUserAppFlagRepository : IUmUserAppFlagRepository
         _context.um_user_app_flag.Update(entity);
         return Task.CompletedTask;
     }
+
+    public Task AcquireLoginLockAsync(
+        string userId,
+        CancellationToken cancellationToken = default)
+    {
+        var resource = $"ryzcore_login:{userId}";
+        return _context.Database.ExecuteSqlInterpolatedAsync($"""
+            DECLARE @lockResult int;
+            EXEC @lockResult = sp_getapplock
+                @Resource = {resource},
+                @LockMode = 'Exclusive',
+                @LockOwner = 'Transaction',
+                @LockTimeout = 15000;
+            IF @lockResult < 0
+                THROW 51030, N'Could not acquire login lock.', 1;
+            """, cancellationToken);
+    }
 }
 
 public class RefreshTokenRepository : IRefreshTokenRepository
@@ -161,7 +178,7 @@ public class RefreshTokenRepository : IRefreshTokenRepository
 
     public Task<um_user_refresh_token?> GetByTokenHashAsync(string tokenHash)
         => _context.um_user_refresh_token
-            .FirstOrDefaultAsync(e => e.refresh_token == tokenHash && !e.is_revoked);
+            .FirstOrDefaultAsync(e => e.refresh_token == tokenHash);
 
     public Task AddAsync(um_user_refresh_token entity)
         => _context.um_user_refresh_token.AddAsync(entity).AsTask();
@@ -184,4 +201,41 @@ public class RefreshTokenRepository : IRefreshTokenRepository
             token.modifiedDate = DateTime.Now;
         }
     }
+
+    public async Task<bool> TryRevokeAsync(
+        int tokenId,
+        DateTime revokedAt,
+        string? revokedBy,
+        string? revokedReason,
+        CancellationToken cancellationToken = default)
+    {
+        var affected = await _context.um_user_refresh_token
+            .Where(e => e.id == tokenId && !e.is_revoked)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(e => e.is_revoked, true)
+                    .SetProperty(e => e.modifiedDate, revokedAt)
+                    .SetProperty(e => e.last_used_date, revokedAt)
+                    .SetProperty(e => e.revoked_by, revokedBy)
+                    .SetProperty(e => e.revoked_reason, revokedReason),
+                cancellationToken);
+
+        return affected == 1;
+    }
+
+    public Task<int> RevokeAllActiveForReuseAsync(
+        string userId,
+        DateTime revokedAt,
+        string? revokedBy,
+        string? revokedReason,
+        CancellationToken cancellationToken = default)
+        => _context.um_user_refresh_token
+            .Where(e => e.user_id == userId && !e.is_revoked)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(e => e.is_revoked, true)
+                    .SetProperty(e => e.modifiedDate, revokedAt)
+                    .SetProperty(e => e.revoked_by, revokedBy)
+                    .SetProperty(e => e.revoked_reason, revokedReason),
+                cancellationToken);
 }

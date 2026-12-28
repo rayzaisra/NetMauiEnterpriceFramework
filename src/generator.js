@@ -225,6 +225,7 @@ public class PasswordHasherTests
 using Microsoft.Extensions.Configuration;
 
 using __PROJECT__.Application.DTOs.Auth;
+using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Repositories;
@@ -383,7 +384,9 @@ public class AuthIdleTimeoutTests
             new FakePasswordHasher(),
             new FakeCurrentUserService(),
             configuration,
-            new FakeSessionNotifier());
+            new FakeSessionNotifier(),
+            new FakeSecurityPolicyProvider(),
+            new FakePasswordHistoryService());
     }
 
     private static string Hash(string value)
@@ -427,8 +430,17 @@ public class AuthIdleTimeoutTests
         public IRfNotificationTypeRepository NotificationTypes => throw new NotImplementedException();
         public IEmailProviderRepository EmailProviders => throw new NotImplementedException();
         public IRfDefaultValueRepository DefaultValues => throw new NotImplementedException();
+        public IUmUserPasswordHistoryRepository UserPasswordHistory => new FakeUserPasswordHistoryRepository();
         public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => Task.FromResult(1);
-        public Task<IUnitOfWorkTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<IUnitOfWorkTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IUnitOfWorkTransaction>(new FakeTransaction());
+    }
+
+    private sealed class FakeTransaction : IUnitOfWorkTransaction
+    {
+        public Task CommitAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RollbackAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class FakeRefreshTokenRepository : IRefreshTokenRepository
@@ -440,7 +452,48 @@ public class AuthIdleTimeoutTests
             => Task.FromResult(StoredToken?.refresh_token == tokenHash ? StoredToken : null);
         public Task AddAsync(um_user_refresh_token entity) { AddedToken = entity; return Task.CompletedTask; }
         public Task UpdateAsync(um_user_refresh_token entity) => Task.CompletedTask;
-        public Task RevokeAllUserTokensAsync(string userId) => Task.CompletedTask;
+        public Task RevokeAllUserTokensAsync(string userId)
+        {
+            if (StoredToken != null && StoredToken.user_id == userId)
+            {
+                StoredToken.is_revoked = true;
+            }
+            return Task.CompletedTask;
+        }
+        public Task<bool> TryRevokeAsync(
+            int tokenId,
+            DateTime revokedAt,
+            string? revokedBy,
+            string? revokedReason,
+            CancellationToken cancellationToken = default)
+        {
+            if (StoredToken == null || StoredToken.id != tokenId || StoredToken.is_revoked)
+            {
+                return Task.FromResult(false);
+            }
+            StoredToken.is_revoked = true;
+            StoredToken.modifiedDate = revokedAt;
+            StoredToken.revoked_by = revokedBy;
+            StoredToken.revoked_reason = revokedReason;
+            return Task.FromResult(true);
+        }
+        public Task<int> RevokeAllActiveForReuseAsync(
+            string userId,
+            DateTime revokedAt,
+            string? revokedBy,
+            string? revokedReason,
+            CancellationToken cancellationToken = default)
+        {
+            if (StoredToken == null || StoredToken.user_id != userId || StoredToken.is_revoked)
+            {
+                return Task.FromResult(0);
+            }
+            StoredToken.is_revoked = true;
+            StoredToken.modifiedDate = revokedAt;
+            StoredToken.revoked_by = revokedBy;
+            StoredToken.revoked_reason = revokedReason;
+            return Task.FromResult(1);
+        }
     }
 
     private sealed class FakeUserRepository : IUmUserAppRepository
@@ -463,6 +516,7 @@ public class AuthIdleTimeoutTests
         public Task<um_user_app_flag?> GetByUserIdAsync(string userId) => Task.FromResult(Flag?.user_id == userId ? Flag : null);
         public Task AddAsync(um_user_app_flag entity) => Task.CompletedTask;
         public Task UpdateAsync(um_user_app_flag entity) => Task.CompletedTask;
+        public Task AcquireLoginLockAsync(string userId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class FakeSessionRepository : IUmUserAppSessionRepository
@@ -517,6 +571,28 @@ public class AuthIdleTimeoutTests
     {
         public Task NotifySessionRevokedAsync(string userId, string? sessionId) => Task.CompletedTask;
         public Task NotifySessionIdleExpiredAsync(string userId, string? sessionId) => Task.CompletedTask;
+    }
+
+    private sealed class FakeSecurityPolicyProvider : ISecurityPolicyProvider
+    {
+        public Task<SecurityPolicySettings> GetAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new SecurityPolicySettings());
+    }
+
+    private sealed class FakePasswordHistoryService : IPasswordHistoryService
+    {
+        public Task<bool> IsPasswordReusedAsync(string userId, string? currentHash, string candidatePassword, CancellationToken cancellationToken = default)
+            => Task.FromResult(false);
+        public Task RecordPasswordAsync(string userId, string? previousHash, string? createdBy, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class FakeUserPasswordHistoryRepository : IUmUserPasswordHistoryRepository
+    {
+        public Task<List<um_user_password_history>> GetRecentByUserAsync(string userId, int take, CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<um_user_password_history>());
+        public Task AddAsync(um_user_password_history entity, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
     }
 }
 `.split('__PROJECT__').join(spec.projectName),

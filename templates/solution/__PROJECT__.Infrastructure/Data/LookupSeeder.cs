@@ -60,7 +60,11 @@ public static class LookupSeeder
         {
             if (existingByCode.TryGetValue(icon.menu_icon_code, out var row))
             {
-                row.menu_icon_name = icon.menu_icon_name;
+                if (string.IsNullOrWhiteSpace(row.menu_icon_name))
+                {
+                    row.menu_icon_name = icon.menu_icon_name;
+                }
+
                 row.menu_icon_name_alternate = null;
             }
             else
@@ -163,15 +167,6 @@ public static class LookupSeeder
         foreach (var card in cards)
         {
             card.icon = Resolve(card.icon);
-        }
-
-        var payloads = await context.tb_parameter_sytem_temporary_detail
-            .Where(e => e.column_name == "menu_icon")
-            .ToListAsync(cancellationToken);
-        foreach (var payload in payloads)
-        {
-            payload.value = Resolve(payload.value);
-            payload.value_before = payload.value_before == null ? null : Resolve(payload.value_before);
         }
 
         await context.SaveChangesAsync(cancellationToken);

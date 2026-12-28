@@ -32,4 +32,11 @@ public partial class um_user_app_flag
 
     [StringLength(100)]
     public string? session_id { get; set; }
+
+    public DateTime? lockout_until { get; set; }
+
+    public int? lockout_level { get; set; }
+
+    [Column("row_version")]
+    public byte[] row_version { get; set; } = Array.Empty<byte>();
 }

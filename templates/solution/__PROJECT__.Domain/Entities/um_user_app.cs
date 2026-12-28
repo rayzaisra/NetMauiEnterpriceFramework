@@ -24,4 +24,7 @@ public partial class um_user_app : BaseEntity
     public string? gender_id { get; set; }
 
     public DateTime? last_password_change_date { get; set; }
+
+    [Column("row_version")]
+    public byte[] row_version { get; set; } = Array.Empty<byte>();
 }

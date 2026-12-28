@@ -20,8 +20,12 @@ namespace __PROJECT__.Api.Controllers;
 [Authorize]
 public class AuthController : ControllerBase
 {
+    private const string ForgotPasswordResponseMessage =
+        "If the account is registered, password reset instructions have been queued.";
+
     private readonly IAuthService _authService;
     private readonly IPasswordResetService _passwordResetService;
+    private readonly IAccountActivationService _accountActivationService;
     private readonly IBackgroundJobClient _backgroundJobs;
     private readonly IConfiguration _configuration;
     private readonly IWebHostEnvironment _environment;
@@ -30,6 +34,7 @@ public class AuthController : ControllerBase
     public AuthController(
         IAuthService authService,
         IPasswordResetService passwordResetService,
+        IAccountActivationService accountActivationService,
         IBackgroundJobClient backgroundJobs,
         IConfiguration configuration,
         IWebHostEnvironment environment,
@@ -37,6 +42,7 @@ public class AuthController : ControllerBase
     {
         _authService = authService;
         _passwordResetService = passwordResetService;
+        _accountActivationService = accountActivationService;
         _backgroundJobs = backgroundJobs;
         _configuration = configuration;
         _environment = environment;
@@ -85,25 +91,17 @@ public class AuthController : ControllerBase
                 request.UserIdOrEmail,
                 HttpContext.Connection.RemoteIpAddress?.ToString(),
                 ResolveWebBaseUrl());
-            if (!result.UserFound)
-            {
-                return BadRequest(ApiResponseFactory.Error<string>("User not found."));
-            }
-
             if (result.OutboxId.HasValue)
             {
                 _backgroundJobs.Enqueue<EmailOutboxProcessor>(job => job.ProcessPendingAsync());
             }
-
-            return Ok(ApiResponseFactory.Success(
-                "Reset instructions have been queued. Check your email or contact an administrator."));
         }
         catch (Exception ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
-            return Ok(ApiResponseFactory.Success(
-                "If the account is registered, password reset instructions have been queued. Contact an administrator if no email arrives."));
         }
+
+        return Ok(ApiResponseFactory.Success(ForgotPasswordResponseMessage));
     }
 
     [HttpGet("reset-password/validate")]
@@ -118,6 +116,25 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequestDto request)
     {
         var result = await _passwordResetService.ResetAsync(request.Token, request.NewPassword, request.ConfirmNewPassword);
+        var response = ApiResponseFactory.FromResult(result);
+        return result.Success ? Ok(response) : BadRequest(response);
+    }
+
+    [HttpGet("activate/validate")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ValidateActivationToken([FromQuery] string token)
+        => Ok(ApiResponseFactory.Success(
+            await _accountActivationService.ValidateTokenAsync(token),
+            "Activation token validated successfully."));
+
+    [HttpPost("activate")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ActivateAccount([FromBody] ActivateAccountRequestDto request)
+    {
+        var result = await _accountActivationService.ActivateAsync(
+            request.Token,
+            request.NewPassword,
+            request.ConfirmNewPassword);
         var response = ApiResponseFactory.FromResult(result);
         return result.Success ? Ok(response) : BadRequest(response);
     }

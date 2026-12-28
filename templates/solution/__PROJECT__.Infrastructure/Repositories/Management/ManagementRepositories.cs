@@ -287,28 +287,76 @@ public class PasswordResetTokenRepository : IPasswordResetTokenRepository
 
     public Task<List<tb_password_reset_token>> GetUnusedByUserAsync(
         string userId,
+        string? purpose = null,
         CancellationToken cancellationToken = default)
         => _context.tb_password_reset_token
-            .Where(e => e.user_id == userId && e.used_at == null)
+            .Where(e => e.user_id == userId
+                        && e.used_at == null
+                        && (purpose == null || e.purpose == purpose))
             .ToListAsync(cancellationToken);
 
     public Task<tb_password_reset_token?> GetValidByHashAsync(
         string tokenHash,
+        string? purpose = null,
         CancellationToken cancellationToken = default)
         => _context.tb_password_reset_token.FirstOrDefaultAsync(
             e => e.token_hash == tokenHash
                  && e.used_at == null
-                 && e.expires_at > DateTime.UtcNow,
+                 && e.expires_at > DateTime.UtcNow
+                 && (purpose == null || e.purpose == purpose),
             cancellationToken);
 
     public Task<bool> AnyValidByHashAsync(
         string tokenHash,
+        string? purpose = null,
         CancellationToken cancellationToken = default)
         => _context.tb_password_reset_token.AnyAsync(
             e => e.token_hash == tokenHash
                  && e.used_at == null
-                 && e.expires_at > DateTime.UtcNow,
+                 && e.expires_at > DateTime.UtcNow
+                 && (purpose == null || e.purpose == purpose),
             cancellationToken);
+
+    public async Task<tb_password_reset_token?> TryConsumeAsync(
+        string tokenHash,
+        string purpose,
+        DateTime nowUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var affected = await _context.tb_password_reset_token
+            .Where(e => e.token_hash == tokenHash
+                        && e.purpose == purpose
+                        && e.used_at == null
+                        && e.expires_at > nowUtc)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(e => e.used_at, (DateTime?)nowUtc),
+                cancellationToken);
+
+        if (affected == 0)
+        {
+            return null;
+        }
+
+        return await _context.tb_password_reset_token
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.token_hash == tokenHash, cancellationToken);
+    }
+
+    public Task<int> InvalidateAllForUserAsync(
+        string userId,
+        string? purpose = null,
+        DateTime? usedAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        var usedAtValue = usedAt ?? DateTime.UtcNow;
+        return _context.tb_password_reset_token
+            .Where(e => e.user_id == userId
+                        && e.used_at == null
+                        && (purpose == null || e.purpose == purpose))
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(e => e.used_at, (DateTime?)usedAtValue),
+                cancellationToken);
+    }
 
     public Task AddAsync(tb_password_reset_token entity, CancellationToken cancellationToken = default)
         => _context.tb_password_reset_token.AddAsync(entity, cancellationToken).AsTask();

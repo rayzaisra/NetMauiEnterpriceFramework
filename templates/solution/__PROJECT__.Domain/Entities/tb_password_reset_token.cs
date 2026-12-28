@@ -13,6 +13,9 @@ public partial class tb_password_reset_token
     [StringLength(128)]
     public string token_hash { get; set; } = string.Empty;
 
+    [StringLength(20)]
+    public string purpose { get; set; } = "RESET";
+
     public DateTime expires_at { get; set; }
 
     public DateTime? used_at { get; set; }

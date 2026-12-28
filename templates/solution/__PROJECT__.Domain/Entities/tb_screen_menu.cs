@@ -50,4 +50,7 @@ public partial class tb_screen_menu : BaseEntity
     public string? query_delete { get; set; }
 
     public string? query_delete_param { get; set; }
+
+    [Column("row_version")]
+    public byte[] row_version { get; set; } = Array.Empty<byte>();
 }

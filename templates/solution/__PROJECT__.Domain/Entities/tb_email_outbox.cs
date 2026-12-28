@@ -39,4 +39,11 @@ public partial class tb_email_outbox
     public string? last_error { get; set; }
 
     public DateTime? created_date { get; set; }
+
+    [StringLength(100)]
+    public string? claimed_by { get; set; }
+
+    public DateTime? claimed_at { get; set; }
+
+    public DateTime? locked_until { get; set; }
 }

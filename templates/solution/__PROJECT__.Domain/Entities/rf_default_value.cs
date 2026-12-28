@@ -13,4 +13,7 @@ public partial class rf_default_value : BaseEntity
 
     [StringLength(1000)]
     public string? def_value { get; set; }
+
+    [Column("row_version")]
+    public byte[] row_version { get; set; } = Array.Empty<byte>();
 }

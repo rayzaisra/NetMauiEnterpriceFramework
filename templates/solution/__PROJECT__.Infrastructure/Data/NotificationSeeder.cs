@@ -33,7 +33,7 @@ public static class NotificationSeeder
             context,
             NotificationTypeIds.PasswordReset,
             "Password reset request",
-            "A password reset was requested. Link: @[tboId]",
+            "A password reset was requested.",
             isSendMail: false,
             now,
             cancellationToken);
@@ -50,29 +50,46 @@ public static class NotificationSeeder
         DateTime now,
         CancellationToken cancellationToken)
     {
-        if (await context.rf_notification_type.AnyAsync(e => e.id == id, cancellationToken))
+        var existing = await context.rf_notification_type
+            .FirstOrDefaultAsync(e => e.id == id, cancellationToken);
+        if (existing == null)
+        {
+            await context.rf_notification_type.AddAsync(new rf_notification_type
+            {
+                id = id,
+                short_text = shortText,
+                long_text = longText,
+                href = null,
+                is_send_mail = isSendMail,
+                is_send_web = true,
+                statusApproval = Const.StatusApproval.APPROVED,
+                approvalTypeId = Const.ApprovalType.ADD,
+                isLocked = false,
+                isDefault = false,
+                isActive = true,
+                isDeleted = false,
+                approvedBy = "system",
+                approvedDate = now,
+                createdBy = "system",
+                createdDate = now,
+            }, cancellationToken);
+            return;
+        }
+
+        var isSystemManaged = string.IsNullOrWhiteSpace(existing.modifiedBy)
+            || string.Equals(existing.modifiedBy, "system", StringComparison.OrdinalIgnoreCase);
+        if (!isSystemManaged)
         {
             return;
         }
 
-        await context.rf_notification_type.AddAsync(new rf_notification_type
-        {
-            id = id,
-            short_text = shortText,
-            long_text = longText,
-            href = null,
-            is_send_mail = isSendMail,
-            is_send_web = true,
-            statusApproval = Const.StatusApproval.APPROVED,
-            approvalTypeId = Const.ApprovalType.ADD,
-            isLocked = false,
-            isDefault = false,
-            isActive = true,
-            isDeleted = false,
-            approvedBy = "system",
-            approvedDate = now,
-            createdBy = "system",
-            createdDate = now,
-        }, cancellationToken);
+        existing.short_text = shortText;
+        existing.long_text = longText;
+        existing.href = null;
+        existing.is_send_mail = isSendMail;
+        existing.is_send_web = true;
+        existing.isActive = true;
+        existing.isDeleted = false;
+        existing.statusApproval = Const.StatusApproval.APPROVED;
     }
 }

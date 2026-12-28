@@ -20,6 +20,14 @@ public interface IAuthService
 public interface IJWTService
 {
     string GenerateAccessToken(um_user_app user, IEnumerable<string> roles, string sessionId);
+
+    string GenerateAccessToken(
+        um_user_app user,
+        IEnumerable<string> roles,
+        string sessionId,
+        bool passwordChangeRequired)
+        => GenerateAccessToken(user, roles, sessionId);
+
     string GenerateRefreshToken();
     ClaimsPrincipal? ValidateToken(string token);
     string? GetUserIdFromToken(string token);

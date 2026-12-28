@@ -29,4 +29,7 @@ public partial class um_menu : BaseEntity
 
     [StringLength(255)]
     public string? component_type { get; set; }
+
+    [Column("row_version")]
+    public byte[] row_version { get; set; } = Array.Empty<byte>();
 }

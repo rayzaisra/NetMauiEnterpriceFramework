@@ -31,6 +31,7 @@ public class UnitOfWork : IUnitOfWork
     private IRfNotificationTypeRepository? _notificationTypes;
     private IEmailProviderRepository? _emailProviders;
     private IRfDefaultValueRepository? _defaultValues;
+    private IUmUserPasswordHistoryRepository? _userPasswordHistory;
 
     public UnitOfWork(__PROJECT__DbContext context) => _context = context;
 
@@ -53,6 +54,7 @@ public class UnitOfWork : IUnitOfWork
     public IRfNotificationTypeRepository NotificationTypes => _notificationTypes ??= new RfNotificationTypeRepository(_context);
     public IEmailProviderRepository EmailProviders => _emailProviders ??= new EmailProviderRepository(_context);
     public IRfDefaultValueRepository DefaultValues => _defaultValues ??= new RfDefaultValueRepository(_context);
+    public IUmUserPasswordHistoryRepository UserPasswordHistory => _userPasswordHistory ??= new UmUserPasswordHistoryRepository(_context);
 
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
         => _context.SaveChangesAsync(cancellationToken);

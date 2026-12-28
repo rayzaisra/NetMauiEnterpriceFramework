@@ -235,6 +235,13 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                         .HasColumnType("datetime2")
                         .HasColumnName("modified_date");
 
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
+
                     b.Property<int?>("statusApproval")
                         .HasColumnType("int")
                         .HasColumnName("status_approval");
@@ -723,12 +730,22 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.Property<string>("body_text")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTime?>("claimed_at")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("claimed_by")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<DateTime?>("created_date")
                         .HasColumnType("datetime2");
 
                     b.Property<string>("last_error")
                         .HasMaxLength(2000)
                         .HasColumnType("nvarchar(2000)");
+
+                    b.Property<DateTime?>("locked_until")
+                        .HasColumnType("datetime2");
 
                     b.Property<DateTime?>("next_attempt_at")
                         .HasColumnType("datetime2");
@@ -765,9 +782,151 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
 
                     b.HasKey("id");
 
+                    b.HasIndex("status", "locked_until");
+
                     b.HasIndex("status", "next_attempt_at");
 
                     b.ToTable("tb_email_outbox");
+                });
+
+            modelBuilder.Entity("__PROJECT__.Domain.Entities.tb_export_job", b =>
+                {
+                    b.Property<Guid>("id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("created_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("expires_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("file_name")
+                        .HasMaxLength(260)
+                        .HasColumnType("nvarchar(260)");
+
+                    b.Property<string>("job_type")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("status")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("user_id")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("id");
+
+                    b.HasIndex("expires_date");
+
+                    b.HasIndex("user_id", "status");
+
+                    b.ToTable("tb_export_job");
+                });
+
+            modelBuilder.Entity("__PROJECT__.Domain.Entities.tb_idempotency_key", b =>
+                {
+                    b.Property<Guid>("id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("created_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("expires_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("key")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("method")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<string>("path")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("nvarchar(400)");
+
+                    b.Property<string>("request_hash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("response_body")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("status_code")
+                        .HasColumnType("int");
+
+                    b.Property<string>("user_id")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("id");
+
+                    b.HasIndex("expires_date");
+
+                    b.HasIndex("user_id", "method", "path", "key")
+                        .IsUnique();
+
+                    b.ToTable("tb_idempotency_key");
+                });
+
+            modelBuilder.Entity("__PROJECT__.Domain.Entities.tb_login_2fa_challenge", b =>
+                {
+                    b.Property<Guid>("id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("attempt_count")
+                        .HasColumnType("int");
+
+                    b.Property<string>("challenge_hash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("created_by_ip")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime?>("created_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("expires_at")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("otp_hash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("used_at")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("user_id")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("id");
+
+                    b.HasIndex("challenge_hash")
+                        .IsUnique();
+
+                    b.HasIndex("expires_at");
+
+                    b.HasIndex("user_id");
+
+                    b.ToTable("tb_login_2fa_challenge");
                 });
 
             modelBuilder.Entity("__PROJECT__.Domain.Entities.tb_notification", b =>
@@ -942,6 +1101,13 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.Property<bool?>("is_orderable")
                         .HasColumnType("bit");
 
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
+
                     b.HasKey("table_name", "field_name", "order_seq");
 
                     b.ToTable("tb_parameter_system_detail");
@@ -960,6 +1126,21 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.Property<DateTime?>("created_date")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("key_hash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("key_value")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
+
                     b.Property<string>("table_name")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
@@ -969,6 +1150,10 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                         .HasColumnType("nvarchar(50)");
 
                     b.HasKey("id");
+
+                    b.HasIndex("table_name", "key_hash")
+                        .IsUnique()
+                        .HasFilter("[key_hash] IS NOT NULL");
 
                     b.ToTable("tb_parameter_sytem_temporary");
                 });
@@ -1008,6 +1193,13 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
 
                     b.Property<DateTime>("expires_at")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("purpose")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("RESET");
 
                     b.Property<string>("token_hash")
                         .IsRequired()
@@ -1240,6 +1432,13 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.Property<string>("query_process_param")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
+
                     b.Property<string>("screen_menu_child_id")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
@@ -1428,6 +1627,9 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
 
                     b.HasKey("id");
 
+                    b.HasIndex("group_id")
+                        .IsUnique();
+
                     b.ToTable("temp_group_app_pending");
                 });
 
@@ -1520,6 +1722,9 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                         .HasColumnType("nvarchar(100)");
 
                     b.HasKey("id");
+
+                    b.HasIndex("user_id")
+                        .IsUnique();
 
                     b.ToTable("temp_user_app_pending");
                 });
@@ -1780,6 +1985,13 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                         .HasMaxLength(1)
                         .HasColumnType("nvarchar(1)");
 
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
+
                     b.Property<int?>("statusApproval")
                         .HasColumnType("int")
                         .HasColumnName("status_approval");
@@ -1878,6 +2090,13 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
+
                     b.Property<int?>("statusApproval")
                         .HasColumnType("int")
                         .HasColumnName("status_approval");
@@ -1924,6 +2143,19 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
 
                     b.Property<DateTime?>("last_password_changed_date")
                         .HasColumnType("datetime2");
+
+                    b.Property<int?>("lockout_level")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("lockout_until")
+                        .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("row_version")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion")
+                        .HasColumnName("row_version");
 
                     b.Property<string>("session_id")
                         .HasMaxLength(100)
@@ -1997,6 +2229,53 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.HasKey("um_user_audit_trail_id", "column_name");
 
                     b.ToTable("um_user_audit_trail_detail");
+                });
+
+            modelBuilder.Entity("__PROJECT__.Domain.Entities.um_user_browser_session", b =>
+                {
+                    b.Property<long>("id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("id"));
+
+                    b.Property<string>("browser_id")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("created_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ended_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool?>("is_active")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("last_activity")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("session_id")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("user_id")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("id");
+
+                    b.HasIndex("browser_id")
+                        .IsUnique()
+                        .HasFilter("[is_active] = 1");
+
+                    b.HasIndex("session_id");
+
+                    b.HasIndex("user_id");
+
+                    b.ToTable("um_user_browser_session");
                 });
 
             modelBuilder.Entity("__PROJECT__.Domain.Entities.um_user_group", b =>
@@ -2082,6 +2361,38 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.HasKey("user_id");
 
                     b.ToTable("um_user_group");
+                });
+
+            modelBuilder.Entity("__PROJECT__.Domain.Entities.um_user_password_history", b =>
+                {
+                    b.Property<long>("id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("id"));
+
+                    b.Property<string>("created_by")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime?>("created_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("password_hash")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("user_id")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("id");
+
+                    b.HasIndex("user_id", "created_date");
+
+                    b.ToTable("um_user_password_history");
                 });
 
             modelBuilder.Entity("__PROJECT__.Domain.Entities.um_user_refresh_token", b =>
@@ -2194,6 +2505,49 @@ namespace __PROJECT__.Infrastructure.Migrations.Main
                     b.HasIndex("user_id");
 
                     b.ToTable("um_user_refresh_token");
+                });
+
+            modelBuilder.Entity("__PROJECT__.Domain.Entities.um_user_webauthn_credential", b =>
+                {
+                    b.Property<long>("id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("id"));
+
+                    b.Property<DateTime?>("created_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("credential_id")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("varbinary(1024)");
+
+                    b.Property<bool?>("is_active")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("last_used_date")
+                        .HasColumnType("datetime2");
+
+                    b.Property<byte[]>("public_key")
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<long?>("sign_count")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("user_id")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("id");
+
+                    b.HasIndex("credential_id")
+                        .IsUnique();
+
+                    b.HasIndex("user_id");
+
+                    b.ToTable("um_user_webauthn_credential");
                 });
 
             modelBuilder.Entity("__PROJECT__.Domain.Entities.tb_notification", b =>

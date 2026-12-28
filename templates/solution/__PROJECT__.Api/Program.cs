@@ -65,6 +65,10 @@ builder.Services.AddScoped<IUmUserAppRepository, UmUserAppRepository>();
 builder.Services.AddScoped<IUmUserGroupRepository, UmUserGroupRepository>();
 builder.Services.AddScoped<IUmUserAppFlagRepository, UmUserAppFlagRepository>();
 builder.Services.AddScoped<IRefreshTokenRepository, RefreshTokenRepository>();
+builder.Services.AddScoped<IUmUserPasswordHistoryRepository, UmUserPasswordHistoryRepository>();
+builder.Services.AddScoped<ISecurityPolicyProvider, SecurityPolicyProvider>();
+builder.Services.AddScoped<IPasswordHistoryService, PasswordHistoryService>();
+builder.Services.AddScoped<IAccountActivationService, AccountActivationService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IMenuService, MenuService>();
 builder.Services.AddScoped<IMenuManagementService, MenuManagementService>();
@@ -241,6 +245,7 @@ app.UseAuthentication();
 app.UseMiddleware<ApiActivityMiddleware>();
 app.UseIpRateLimiting();
 app.UseMiddleware<ActiveSessionMiddleware>();
+app.UseMiddleware<PasswordChangeRequiredMiddleware>();
 app.UseAuthorization();
 app.UseWebSockets();
 

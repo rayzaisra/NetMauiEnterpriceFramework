@@ -62,15 +62,14 @@ public static class MenuSeeder
         ("MNT-DEMO-URL", "URL Demo", "SM-URL-DEMO", "D", "MNT-DEMO", "PinDrop", 2, "DynamicScreen"),
     };
 
+    private static bool IsSystemManaged(string? modifiedBy)
+        => string.IsNullOrWhiteSpace(modifiedBy)
+           || string.Equals(modifiedBy, "system", StringComparison.OrdinalIgnoreCase);
+
     public static async Task SeedAsync(__PROJECT__DbContext context, CancellationToken cancellationToken = default)
     {
         await EnsureDocumentationMenuAsync(context, cancellationToken);
-
-        if (await context.um_menu.AnyAsync(e => e.menu_unique == "MNT", cancellationToken))
-        {
-            await RemoveEmailMenusAsync(context, cancellationToken);
-            return;
-        }
+        await RemoveEmailMenusAsync(context, cancellationToken);
 
         foreach (var icon in Icons)
         {
@@ -86,49 +85,93 @@ public static class MenuSeeder
         }
 
         var now = DateTime.Now;
-        var menuEntities = new Dictionary<string, um_menu>();
-
         foreach (var item in Menus)
         {
-            var entity = new um_menu
+            var entity = await context.um_menu
+                .FirstOrDefaultAsync(e => e.menu_unique == item.Unique, cancellationToken);
+            var isNew = entity == null;
+            entity ??= new um_menu
             {
                 menu_unique = item.Unique,
-                menu_name = item.Name,
-                menu_url = item.Url,
-                parent_level_id = item.Level,
-                menu_unique_parent = item.Parent,
-                menu_icon = item.Icon,
-                order_seq = item.Order,
-                component_type = item.Component,
-                statusApproval = Const.StatusApproval.APPROVED,
-                isActive = true,
-                isDeleted = false,
-                isLocked = false,
-                isDefault = false,
                 createdBy = "system",
                 createdDate = now,
             };
 
-            menuEntities[item.Unique] = entity;
-            await context.um_menu.AddAsync(entity, cancellationToken);
+            var wasDeleted = entity.isDeleted == true;
+            var systemManaged = IsSystemManaged(entity.modifiedBy);
+            if (isNew || systemManaged)
+            {
+                entity.menu_name = item.Name;
+                entity.menu_url = item.Url;
+                entity.parent_level_id = item.Level;
+                entity.menu_unique_parent = item.Parent;
+                entity.menu_icon = item.Icon;
+                entity.order_seq = item.Order;
+                entity.component_type = item.Component;
+                entity.statusApproval = Const.StatusApproval.APPROVED;
+                entity.isActive = true;
+                entity.isDeleted = false;
+                entity.isLocked = false;
+                entity.isDefault = false;
+                entity.deletedBy = null;
+                entity.deletedDate = null;
+            }
+            else if (wasDeleted)
+            {
+                entity.isActive = true;
+                entity.isDeleted = false;
+                entity.deletedBy = null;
+                entity.deletedDate = null;
+                entity.statusApproval = Const.StatusApproval.APPROVED;
+            }
+
+            if (isNew)
+            {
+                await context.um_menu.AddAsync(entity, cancellationToken);
+            }
         }
 
         await context.SaveChangesAsync(cancellationToken);
 
-        foreach (var menu in menuEntities.Values)
+        var seedUniques = Menus.Select(e => e.Unique).ToArray();
+        var seededMenus = await context.um_menu
+            .Where(e => seedUniques.Contains(e.menu_unique))
+            .ToListAsync(cancellationToken);
+        var seededMenuIds = seededMenus.Select(e => e.id).ToList();
+        var mappings = await context.um_group_menu
+            .Where(e => e.group_id == Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE
+                        && e.menu_id.HasValue
+                        && seededMenuIds.Contains(e.menu_id.Value))
+            .ToListAsync(cancellationToken);
+
+        foreach (var menu in seededMenus)
         {
-            await context.um_group_menu.AddAsync(new um_group_menu
+            var mapping = mappings.FirstOrDefault(e => e.menu_id == menu.id);
+            if (mapping == null)
             {
-                group_id = Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE,
-                menu_id = menu.id,
-                statusApproval = Const.StatusApproval.APPROVED,
-                isActive = true,
-                isDeleted = false,
-                isLocked = false,
-                isDefault = false,
-                createdBy = "system",
-                createdDate = now,
-            }, cancellationToken);
+                await context.um_group_menu.AddAsync(new um_group_menu
+                {
+                    group_id = Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE,
+                    menu_id = menu.id,
+                    statusApproval = Const.StatusApproval.APPROVED,
+                    isActive = true,
+                    isDeleted = false,
+                    isLocked = false,
+                    isDefault = false,
+                    createdBy = "system",
+                    createdDate = now,
+                }, cancellationToken);
+                continue;
+            }
+
+            if (mapping.isDeleted == true || mapping.isActive == false)
+            {
+                mapping.isDeleted = false;
+                mapping.isActive = true;
+                mapping.deletedBy = null;
+                mapping.deletedDate = null;
+                mapping.statusApproval = Const.StatusApproval.APPROVED;
+            }
         }
 
         await context.SaveChangesAsync(cancellationToken);
@@ -160,13 +203,20 @@ public static class MenuSeeder
                 createdBy = "system",
                 createdDate = now,
             };
-
             await context.um_menu.AddAsync(root, cancellationToken);
-            await context.SaveChangesAsync(cancellationToken);
         }
-        else if (!string.Equals(root.menu_name, "Docs", StringComparison.Ordinal))
+        else if (IsSystemManaged(root.modifiedBy) || root.isDeleted == true)
         {
             root.menu_name = "Docs";
+            root.parent_level_id = "A";
+            root.menu_unique_parent = string.Empty;
+            root.menu_icon = "MenuBook";
+            root.order_seq = 2;
+            root.statusApproval = Const.StatusApproval.APPROVED;
+            root.isActive = true;
+            root.isDeleted = false;
+            root.deletedBy = null;
+            root.deletedDate = null;
         }
 
         var page = await context.um_menu
@@ -192,46 +242,67 @@ public static class MenuSeeder
                 createdBy = "system",
                 createdDate = now,
             };
-
             await context.um_menu.AddAsync(page, cancellationToken);
-            await context.SaveChangesAsync(cancellationToken);
         }
+        else if (IsSystemManaged(page.modifiedBy) || page.isDeleted == true)
+        {
+            page.menu_name = "Framework Flows";
+            page.menu_url = DocumentationPageRoute;
+            page.parent_level_id = "D";
+            page.menu_unique_parent = DocumentationUnique;
+            page.menu_icon = "Description";
+            page.order_seq = 1;
+            page.component_type = DocumentationComponent;
+            page.statusApproval = Const.StatusApproval.APPROVED;
+            page.isActive = true;
+            page.isDeleted = false;
+            page.deletedBy = null;
+            page.deletedDate = null;
+        }
+
+        await context.SaveChangesAsync(cancellationToken);
 
         var groupIds = await context.um_group_app
             .Where(e => e.isActive != false && e.isDeleted != true)
             .Select(e => e.group_id)
             .ToListAsync(cancellationToken);
-
         var menuIds = new[] { root.id, page.id };
-        var existing = await context.um_group_menu
-            .Where(e => e.menu_id != null && menuIds.Contains(e.menu_id.Value))
-            .Select(e => new { e.group_id, e.menu_id })
+        var existingMappings = await context.um_group_menu
+            .Where(e => e.menu_id.HasValue && menuIds.Contains(e.menu_id.Value))
             .ToListAsync(cancellationToken);
-        var existingPairs = existing
-            .Select(e => (GroupId: e.group_id ?? string.Empty, MenuId: e.menu_id ?? 0))
-            .ToHashSet();
 
         foreach (var groupId in groupIds)
         {
             foreach (var menuId in menuIds)
             {
-                if (existingPairs.Contains((groupId, menuId)))
+                var mapping = existingMappings.FirstOrDefault(e =>
+                    string.Equals(e.group_id, groupId, StringComparison.Ordinal)
+                    && e.menu_id == menuId);
+                if (mapping == null)
                 {
+                    await context.um_group_menu.AddAsync(new um_group_menu
+                    {
+                        group_id = groupId,
+                        menu_id = menuId,
+                        statusApproval = Const.StatusApproval.APPROVED,
+                        isActive = true,
+                        isDeleted = false,
+                        isLocked = false,
+                        isDefault = false,
+                        createdBy = "system",
+                        createdDate = now,
+                    }, cancellationToken);
                     continue;
                 }
 
-                await context.um_group_menu.AddAsync(new um_group_menu
+                if (mapping.isDeleted == true || mapping.isActive == false)
                 {
-                    group_id = groupId,
-                    menu_id = menuId,
-                    statusApproval = Const.StatusApproval.APPROVED,
-                    isActive = true,
-                    isDeleted = false,
-                    isLocked = false,
-                    isDefault = false,
-                    createdBy = "system",
-                    createdDate = now,
-                }, cancellationToken);
+                    mapping.isDeleted = false;
+                    mapping.isActive = true;
+                    mapping.deletedBy = null;
+                    mapping.deletedDate = null;
+                    mapping.statusApproval = Const.StatusApproval.APPROVED;
+                }
             }
         }
 

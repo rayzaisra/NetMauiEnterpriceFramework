@@ -1,3 +1,4 @@
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.User;
 using __PROJECT__.Application.Interfaces;
@@ -14,19 +15,22 @@ public class UserManagementService : IUserManagementService
     private readonly IPasswordHasherService _passwordHasher;
     private readonly ICurrentUserService _currentUser;
     private readonly IErrorLogService _errorLog;
+    private readonly IPasswordHistoryService _passwordHistoryService;
 
     public UserManagementService(
         IUnitOfWork unitOfWork,
         IUserQueryService queryService,
         IPasswordHasherService passwordHasher,
         ICurrentUserService currentUser,
-        IErrorLogService errorLog)
+        IErrorLogService errorLog,
+        IPasswordHistoryService passwordHistoryService)
     {
         _unitOfWork = unitOfWork;
         _queryService = queryService;
         _passwordHasher = passwordHasher;
         _currentUser = currentUser;
         _errorLog = errorLog;
+        _passwordHistoryService = passwordHistoryService;
     }
 
     private Task LogErrorAsync(Exception exception)
@@ -62,9 +66,18 @@ public class UserManagementService : IUserManagementService
         try
         {
             dto.UserId = dto.UserId.Trim();
-            if (string.IsNullOrWhiteSpace(dto.UserId) || string.IsNullOrWhiteSpace(dto.Password))
+            if (string.IsNullOrWhiteSpace(dto.UserId))
             {
-                return Fail("User ID and password are required.");
+                return Fail("User ID is required.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.Password))
+            {
+                var policyError = PasswordPolicy.Validate(dto.Password, dto.UserId);
+                if (policyError != null)
+                {
+                    return Fail(policyError);
+                }
             }
 
             if (await _unitOfWork.UmUserApp.ExistsAnyAsync(dto.UserId))
@@ -87,7 +100,7 @@ public class UserManagementService : IUserManagementService
                 email = dto.Email,
                 phone_number = dto.PhoneNumber,
                 gender_id = dto.GenderId,
-                password = _passwordHasher.HashPassword(dto.Password),
+                password = null,
                 approval_type_id = Const.ApprovalType.ADD,
                 is_active = dto.IsActive,
                 is_deleted = false,
@@ -118,6 +131,15 @@ public class UserManagementService : IUserManagementService
             if (await _unitOfWork.TempUserAppPending.ExistsAsync(userId))
             {
                 return Fail("User already has a pending request.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.Password))
+            {
+                var policyError = PasswordPolicy.Validate(dto.Password, userId);
+                if (policyError != null)
+                {
+                    return Fail(policyError);
+                }
             }
 
             var now = DateTime.Now;
@@ -204,34 +226,56 @@ public class UserManagementService : IUserManagementService
         flag.failed_password_attempt_count = 0;
         flag.failed_password_attempt_date = null;
         flag.last_locked_out_date = null;
+        flag.lockout_until = null;
+        flag.lockout_level = 0;
         await _unitOfWork.SaveChangesAsync();
         return Success("User unlocked successfully.");
     }
 
     public async Task<BaseGeneralResponse> ResetPasswordAsync(string userId, string newPassword)
     {
-        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 8)
-        {
-            return Fail("Password must be at least 8 characters.");
-        }
-
         var user = await _unitOfWork.UmUserApp.GetActiveByIdAsync(userId);
         if (user == null)
         {
             return Fail("User not found.");
         }
 
+        var policyError = PasswordPolicy.Validate(newPassword, user.user_id);
+        if (policyError != null)
+        {
+            return Fail(policyError);
+        }
+
+        if (await _passwordHistoryService.IsPasswordReusedAsync(user.user_id, user.password, newPassword))
+        {
+            return Fail("Password has been used before. Please use a new password.");
+        }
+
+        var now = DateTime.Now;
+        var actor = _currentUser.UserId ?? "system";
+        await _passwordHistoryService.RecordPasswordAsync(user.user_id, user.password, actor);
         user.password = _passwordHasher.HashPassword(newPassword);
-        user.last_password_change_date = DateTime.Now;
+        user.last_password_change_date = now;
+        user.modifiedDate = now;
 
         var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(userId);
         if (flag != null)
         {
             flag.is_first_login = true;
             flag.is_locked = false;
+            flag.is_login = false;
+            flag.session_id = null;
             flag.failed_password_attempt_count = 0;
+            flag.failed_password_attempt_date = null;
+            flag.lockout_until = null;
+            flag.lockout_level = 0;
+            flag.last_locked_out_date = null;
+            await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
         }
 
+        await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(user.user_id);
+        await _unitOfWork.UmUserAppSession.RemoveAsync(user.user_id);
+        await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(user.user_id, null, DateTime.UtcNow);
         await _unitOfWork.SaveChangesAsync();
         return Success("Password reset successfully.");
     }

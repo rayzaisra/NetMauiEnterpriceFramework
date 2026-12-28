@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Auth;
+using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Entities;
@@ -14,12 +15,17 @@ namespace __PROJECT__.Application.Services;
 
 public class AuthService : IAuthService
 {
+    private const string InvalidLoginMessage = "We couldn't sign you in. Please check your username and password, then try again.";
+    private static readonly TimeSpan RefreshRotationGracePeriod = TimeSpan.FromSeconds(5);
+
     private readonly IUnitOfWork _unitOfWork;
     private readonly IJWTService _jwtService;
     private readonly IPasswordHasherService _passwordHasher;
     private readonly ICurrentUserService _currentUser;
     private readonly IConfiguration _configuration;
     private readonly IUserSessionNotifier _sessionNotifier;
+    private readonly ISecurityPolicyProvider _securityPolicyProvider;
+    private readonly IPasswordHistoryService _passwordHistoryService;
 
     public AuthService(
         IUnitOfWork unitOfWork,
@@ -27,7 +33,9 @@ public class AuthService : IAuthService
         IPasswordHasherService passwordHasher,
         ICurrentUserService currentUser,
         IConfiguration configuration,
-        IUserSessionNotifier sessionNotifier)
+        IUserSessionNotifier sessionNotifier,
+        ISecurityPolicyProvider securityPolicyProvider,
+        IPasswordHistoryService passwordHistoryService)
     {
         _unitOfWork = unitOfWork;
         _jwtService = jwtService;
@@ -35,140 +43,235 @@ public class AuthService : IAuthService
         _currentUser = currentUser;
         _configuration = configuration;
         _sessionNotifier = sessionNotifier;
+        _securityPolicyProvider = securityPolicyProvider;
+        _passwordHistoryService = passwordHistoryService;
     }
 
     public async Task<LoginResponseDto> LoginAsync(LoginRequestDto request)
     {
-        var user = await _unitOfWork.UmUserApp.GetByIdAsync(request.UserId);
-        if (user == null || user.isActive != true || user.isDeleted == true)
+        var initialUser = await _unitOfWork.UmUserApp.GetByIdAsync(request.UserId);
+        if (initialUser == null || initialUser.isActive != true || initialUser.isDeleted == true)
         {
-            throw new AuthenticationException("Invalid Username / Password.");
+            // Samakan biaya komputasi dengan verifikasi password user yang ada.
+            _passwordHasher.HashPassword(request.Password ?? string.Empty);
+            throw new AuthenticationException(InvalidLoginMessage);
         }
 
-        var userGroup = await _unitOfWork.UmUserGroup.GetByIdAsync(user.user_id);
-        var role = userGroup?.group_id;
-        if (string.IsNullOrWhiteSpace(role))
-        {
-            throw new AuthenticationException("User has no assigned role. Please contact administrator.");
-        }
+        var userId = initialUser.user_id;
+        var securityPolicy = await _securityPolicyProvider.GetAsync();
+        var invalidLogin = false;
+        string? revokedSessionId = null;
+        LoginResponseDto? response = null;
 
-        var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(user.user_id);
-        if (flag == null)
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
+        try
         {
-            flag = new um_user_app_flag
+            // Serialize login per user lintas request/instance.
+            await _unitOfWork.UmUserAppFlag.AcquireLoginLockAsync(userId);
+
+            var user = await _unitOfWork.UmUserApp.GetByIdAsync(userId);
+            if (user == null || user.isActive != true || user.isDeleted == true)
             {
-                user_id = user.user_id,
-                is_first_login = true,
-                is_locked = false,
-                is_login = false,
-                failed_password_attempt_count = 0,
-                ip_address = _currentUser.IpAddress,
-                last_login_date = DateTime.Now,
-            };
-            await _unitOfWork.UmUserAppFlag.AddAsync(flag);
-            await _unitOfWork.SaveChangesAsync();
-        }
+                throw new AuthenticationException(InvalidLoginMessage);
+            }
 
-        var sessionId = Guid.NewGuid().ToString("N");
-        var isValid = _passwordHasher.ValidatePassword(request.Password, user.password ?? string.Empty);
+            var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(userId);
+            if (flag == null)
+            {
+                flag = new um_user_app_flag
+                {
+                    user_id = user.user_id,
+                    is_first_login = true,
+                    is_locked = false,
+                    is_login = false,
+                    failed_password_attempt_count = 0,
+                    ip_address = _currentUser.IpAddress,
+                    last_login_date = DateTime.Now,
+                };
+                await _unitOfWork.UmUserAppFlag.AddAsync(flag);
+                await _unitOfWork.SaveChangesAsync();
+            }
 
-        if (!isValid)
-        {
-            if (flag.failed_password_attempt_date?.Date != DateTime.Now.Date)
+            var userGroup = await _unitOfWork.UmUserGroup.GetByIdAsync(user.user_id);
+            var role = userGroup?.group_id;
+            var isAdmin = string.Equals(
+                role,
+                Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE,
+                StringComparison.Ordinal);
+            var now = DateTime.Now;
+
+            if (isAdmin && flag.is_locked == true)
+            {
+                flag.is_locked = false;
+                flag.lockout_until = null;
+                flag.lockout_level = 0;
+            }
+            else if (flag.is_locked == true)
+            {
+                var lockoutUntil = ResolveLockoutUntil(flag, securityPolicy.LockoutMinutes);
+                if (lockoutUntil <= now)
+                {
+                    // Auto-unlock setelah durasi habis; level dipertahankan untuk backoff berikutnya.
+                    flag.is_locked = false;
+                    flag.lockout_until = null;
+                    flag.failed_password_attempt_count = 0;
+                    flag.failed_password_attempt_date = null;
+                }
+            }
+
+            var hasStoredPassword = !string.IsNullOrEmpty(user.password);
+            var isValid = hasStoredPassword
+                && _passwordHasher.ValidatePassword(request.Password, user.password!);
+            if (!hasStoredPassword)
+            {
+                _passwordHasher.HashPassword(request.Password ?? string.Empty);
+            }
+
+            if (!isValid)
+            {
+                if (flag.is_locked != true)
+                {
+                    if (flag.failed_password_attempt_date?.Date != now.Date)
+                    {
+                        flag.failed_password_attempt_count = 0;
+                    }
+
+                    flag.failed_password_attempt_count = (flag.failed_password_attempt_count ?? 0) + 1;
+                    flag.failed_password_attempt_date = now;
+
+                    if (!isAdmin && flag.failed_password_attempt_count >= 5)
+                    {
+                        var nextLevel = (flag.lockout_level ?? 0) + 1;
+                        flag.lockout_level = nextLevel;
+                        flag.is_locked = true;
+                        flag.last_locked_out_date = now;
+                        flag.lockout_until = now.Add(
+                            GetLockoutDuration(nextLevel, securityPolicy.LockoutMinutes));
+                    }
+
+                    await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+                    await _unitOfWork.SaveChangesAsync();
+                }
+
+                await transaction.CommitAsync();
+                invalidLogin = true;
+            }
+            else if (string.IsNullOrWhiteSpace(role) || flag.is_locked == true)
+            {
+                if (flag.is_locked == true && isAdmin)
+                {
+                    flag.is_locked = false;
+                    flag.lockout_until = null;
+                    flag.lockout_level = 0;
+                    await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+                }
+
+                await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+                invalidLogin = true;
+            }
+            else if (flag.is_first_login == true)
             {
                 flag.failed_password_attempt_count = 0;
+                flag.failed_password_attempt_date = null;
+                flag.is_locked = false;
+                flag.lockout_until = null;
+                flag.lockout_level = 0;
+                await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+                await _unitOfWork.SaveChangesAsync();
+
+                response = new LoginResponseDto
+                {
+                    User = await MapToUserDto(user),
+                    UrlDestination = "firstlogin",
+                    RequiresPasswordChange = true,
+                    PasswordWarning = "Please change the default password before signing in.",
+                };
+                await transaction.CommitAsync();
             }
-
-            flag.failed_password_attempt_count = (flag.failed_password_attempt_count ?? 0) + 1;
-            flag.failed_password_attempt_date = DateTime.Now;
-
-            var isAdmin = role == Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE;
-            if (flag.failed_password_attempt_count >= 5 && !isAdmin)
+            else
             {
-                flag.is_locked = true;
-                flag.last_locked_out_date = DateTime.Now;
+                var sessionId = Guid.NewGuid().ToString("N");
+                var previousSessionId = flag.session_id;
+                flag.failed_password_attempt_count = 0;
+                flag.failed_password_attempt_date = null;
+                flag.last_login_date = now;
+                flag.is_login = true;
+                flag.ip_address = _currentUser.IpAddress;
+                flag.session_id = sessionId;
+                flag.is_locked = false;
+                flag.lockout_until = null;
+                flag.lockout_level = 0;
+
+                await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+                await _unitOfWork.UmUserAppSession.UpsertAsync(user.user_id, sessionId);
+                await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(user.user_id);
+
+                var passwordExpired = IsPasswordExpired(user, securityPolicy);
+                var accessToken = _jwtService.GenerateAccessToken(user, new[] { role! }, sessionId, passwordExpired);
+                var rawRefreshToken = _jwtService.GenerateRefreshToken();
+                var refreshExpiry = request.RememberMe
+                    ? DateTime.UtcNow.AddDays(GetConfigInt("Jwt:RememberMeExpirationDays", 30))
+                    : DateTime.UtcNow.AddHours(GetConfigInt("Jwt:SessionRefreshTokenHours", 12));
+
+                var refreshEntity = new um_user_refresh_token
+                {
+                    user_id = user.user_id,
+                    refresh_token = HashRefreshToken(rawRefreshToken),
+                    expiry_date = refreshExpiry,
+                    is_revoked = false,
+                    remember_me = request.RememberMe,
+                    createdDate = now,
+                    isActive = true,
+                    isDeleted = false,
+                };
+
+                await _unitOfWork.RefreshTokens.AddAsync(refreshEntity);
+                await _unitOfWork.SaveChangesAsync();
+                await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(
+                    user.user_id,
+                    null,
+                    DateTime.UtcNow);
+
+                response = new LoginResponseDto
+                {
+                    AccessToken = accessToken,
+                    RefreshToken = rawRefreshToken,
+                    AccessTokenExpiry = DateTime.UtcNow.AddMinutes(
+                        GetConfigInt("Jwt:AccessTokenExpirationMinutes", 15)),
+                    RefreshTokenExpiry = refreshEntity.expiry_date,
+                    User = await MapToUserDto(user),
+                    UrlDestination = "login",
+                    IsPasswordExpiry = false,
+                    PasswordWarning = string.Empty,
+                };
+
+                ApplyPasswordExpiryPolicy(user, flag, securityPolicy, response);
+                await transaction.CommitAsync();
+
+                if (!string.Equals(previousSessionId, sessionId, StringComparison.Ordinal))
+                {
+                    revokedSessionId = previousSessionId;
+                }
             }
-
-            await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
-            await _unitOfWork.SaveChangesAsync();
-
-            throw new AuthenticationException("Invalid Username / Password.");
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
         }
 
-        if (flag.is_locked == true)
+        if (invalidLogin)
         {
-            throw new AuthenticationException("Account is locked. Please contact administrator.");
+            throw new AuthenticationException(InvalidLoginMessage);
         }
 
-        if (flag.is_first_login == true)
+        if (!string.IsNullOrWhiteSpace(revokedSessionId))
         {
-            flag.failed_password_attempt_count = 0;
-            flag.failed_password_attempt_date = null;
-            await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
-            await _unitOfWork.SaveChangesAsync();
-
-            return new LoginResponseDto
-            {
-                User = await MapToUserDto(user),
-                UrlDestination = "firstlogin",
-                RequiresPasswordChange = true,
-                PasswordWarning = "Please change the default password before signing in.",
-            };
+            await _sessionNotifier.NotifySessionRevokedAsync(userId, revokedSessionId);
         }
 
-        var previousSessionId = flag.session_id;
-        flag.failed_password_attempt_count = 0;
-        flag.failed_password_attempt_date = null;
-        flag.last_login_date = DateTime.Now;
-        flag.is_login = true;
-        flag.ip_address = _currentUser.IpAddress;
-        flag.session_id = sessionId;
-
-        await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
-        await _unitOfWork.UmUserAppSession.UpsertAsync(user.user_id, sessionId);
-        await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(user.user_id);
-        await _unitOfWork.SaveChangesAsync();
-
-        if (!string.Equals(previousSessionId, sessionId, StringComparison.Ordinal))
-        {
-            await _sessionNotifier.NotifySessionRevokedAsync(user.user_id, previousSessionId);
-        }
-
-        var accessToken = _jwtService.GenerateAccessToken(user, new[] { role }, sessionId);
-        var rawRefreshToken = _jwtService.GenerateRefreshToken();
-        var refreshExpiry = request.RememberMe
-            ? DateTime.UtcNow.AddDays(GetConfigInt("Jwt:RememberMeExpirationDays", 30))
-            : DateTime.UtcNow.AddHours(GetConfigInt("Jwt:SessionRefreshTokenHours", 12));
-
-        var refreshEntity = new um_user_refresh_token
-        {
-            user_id = user.user_id,
-            refresh_token = HashRefreshToken(rawRefreshToken),
-            expiry_date = refreshExpiry,
-            is_revoked = false,
-            remember_me = request.RememberMe,
-            createdDate = DateTime.Now,
-            isActive = true,
-            isDeleted = false,
-        };
-
-        await _unitOfWork.RefreshTokens.AddAsync(refreshEntity);
-        await _unitOfWork.SaveChangesAsync();
-
-        var response = new LoginResponseDto
-        {
-            AccessToken = accessToken,
-            RefreshToken = rawRefreshToken,
-            AccessTokenExpiry = DateTime.UtcNow.AddMinutes(GetConfigInt("Jwt:AccessTokenExpirationMinutes", 15)),
-            RefreshTokenExpiry = refreshEntity.expiry_date,
-            User = await MapToUserDto(user),
-            UrlDestination = "login",
-            IsPasswordExpiry = false,
-            PasswordWarning = string.Empty,
-        };
-
-        ApplyPasswordExpiryPolicy(user, flag, response);
-        return response;
+        return response!;
     }
 
     public async Task<LoginResponseDto> RefreshTokenAsync(string refreshToken)
@@ -176,78 +279,133 @@ public class AuthService : IAuthService
         var tokenHash = HashRefreshToken(refreshToken);
         var storedToken = await _unitOfWork.RefreshTokens.GetByTokenHashAsync(tokenHash);
 
-        if (storedToken == null || storedToken.is_revoked || storedToken.expiry_date < DateTime.UtcNow)
+        if (storedToken == null || storedToken.expiry_date < DateTime.UtcNow)
         {
             throw new AuthenticationException("Invalid or expired refresh token.");
         }
 
-        var user = await _unitOfWork.UmUserApp.GetByIdAsync(storedToken.user_id ?? string.Empty);
-        if (user == null || user.isActive != true || user.isDeleted == true)
+        if (storedToken.is_revoked)
         {
-            throw new AuthenticationException("Account is deactivated.");
+            if (!IsWithinRotationGracePeriod(storedToken, DateTime.Now))
+            {
+                await HandleRefreshTokenReuseAsync(storedToken);
+            }
+
+            throw new AuthenticationException("Invalid or expired refresh token.");
         }
 
-        var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(user.user_id);
-        var sessionId = flag?.session_id;
-        if (flag == null
-            || flag.is_login != true
-            || string.IsNullOrWhiteSpace(sessionId))
+        string? failedMessage = null;
+        string? idleSessionId = null;
+        string? idleUserId = null;
+        LoginResponseDto? response = null;
+
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
+        try
         {
-            await RevokeStoredRefreshTokenAsync(storedToken);
-            await _unitOfWork.SaveChangesAsync();
-            throw new AuthenticationException("Session is no longer active.");
+            var now = DateTime.Now;
+            var revoked = await _unitOfWork.RefreshTokens.TryRevokeAsync(
+                storedToken.id,
+                now,
+                _currentUser.UserId ?? "system",
+                "REFRESH_ROTATION");
+            if (!revoked)
+            {
+                throw new AuthenticationException("Invalid or expired refresh token.");
+            }
+
+            var user = await _unitOfWork.UmUserApp.GetByIdAsync(storedToken.user_id ?? string.Empty);
+            if (user == null || user.isActive != true || user.isDeleted == true)
+            {
+                throw new AuthenticationException("Account is deactivated.");
+            }
+
+            var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(user.user_id);
+            var sessionId = flag?.session_id;
+            if (flag == null
+                || flag.is_login != true
+                || string.IsNullOrWhiteSpace(sessionId))
+            {
+                await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+                failedMessage = "Session is no longer active.";
+            }
+            else
+            {
+                var session = await _unitOfWork.UmUserAppSession.GetByUserIdAsync(user.user_id);
+                var idleTimeout = GetIdleTimeout();
+                var lastActivityUtc = NormalizeUtc(session?.last_activity);
+                if (!lastActivityUtc.HasValue || DateTime.UtcNow - lastActivityUtc.Value > idleTimeout)
+                {
+                    await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(user.user_id);
+                    flag.is_login = false;
+                    flag.session_id = null;
+                    await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+                    await _unitOfWork.UmUserAppSession.RemoveAsync(user.user_id);
+                    await _unitOfWork.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                    idleUserId = user.user_id;
+                    idleSessionId = sessionId;
+                    failedMessage = "Session expired due to inactivity.";
+                }
+                else
+                {
+                    var userGroup = await _unitOfWork.UmUserGroup.GetByIdAsync(user.user_id);
+                    var roles = string.IsNullOrWhiteSpace(userGroup?.group_id)
+                        ? Array.Empty<string>()
+                        : new[] { userGroup!.group_id! };
+
+                    await _unitOfWork.UmUserAppSession.UpsertAsync(user.user_id, sessionId);
+                    var accessToken = _jwtService.GenerateAccessToken(user, roles, sessionId);
+                    var newRawRefreshToken = _jwtService.GenerateRefreshToken();
+
+                    var refreshExpiry = storedToken.remember_me == true
+                        ? DateTime.UtcNow.AddDays(GetConfigInt("Jwt:RememberMeExpirationDays", 30))
+                        : DateTime.UtcNow.AddHours(GetConfigInt("Jwt:SessionRefreshTokenHours", 12));
+                    var newRefreshEntity = new um_user_refresh_token
+                    {
+                        user_id = user.user_id,
+                        refresh_token = HashRefreshToken(newRawRefreshToken),
+                        expiry_date = refreshExpiry,
+                        is_revoked = false,
+                        remember_me = storedToken.remember_me,
+                        createdDate = now,
+                        isActive = true,
+                        isDeleted = false,
+                    };
+
+                    await _unitOfWork.RefreshTokens.AddAsync(newRefreshEntity);
+                    await _unitOfWork.SaveChangesAsync();
+
+                    response = new LoginResponseDto
+                    {
+                        AccessToken = accessToken,
+                        RefreshToken = newRawRefreshToken,
+                        AccessTokenExpiry = DateTime.UtcNow.AddMinutes(
+                            GetConfigInt("Jwt:AccessTokenExpirationMinutes", 15)),
+                        RefreshTokenExpiry = newRefreshEntity.expiry_date,
+                        User = await MapToUserDto(user),
+                    };
+                    await transaction.CommitAsync();
+                }
+            }
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
         }
 
-        var session = await _unitOfWork.UmUserAppSession.GetByUserIdAsync(user.user_id);
-        var idleTimeout = GetIdleTimeout();
-        var lastActivityUtc = NormalizeUtc(session?.last_activity);
-        if (!lastActivityUtc.HasValue || DateTime.UtcNow - lastActivityUtc.Value > idleTimeout)
+        if (!string.IsNullOrWhiteSpace(idleUserId) && !string.IsNullOrWhiteSpace(idleSessionId))
         {
-            await RevokeStoredRefreshTokenAsync(storedToken);
-            await ExpireIdleSessionAsync(user.user_id, flag, sessionId);
-            await _unitOfWork.SaveChangesAsync();
-            throw new AuthenticationException("Session expired due to inactivity.");
+            await _sessionNotifier.NotifySessionIdleExpiredAsync(idleUserId, idleSessionId);
         }
 
-        var userGroup = await _unitOfWork.UmUserGroup.GetByIdAsync(user.user_id);
-        var roles = string.IsNullOrWhiteSpace(userGroup?.group_id)
-            ? Array.Empty<string>()
-            : new[] { userGroup!.group_id! };
-
-        storedToken.is_revoked = true;
-        storedToken.modifiedDate = DateTime.Now;
-        await _unitOfWork.RefreshTokens.UpdateAsync(storedToken);
-
-        await _unitOfWork.UmUserAppSession.UpsertAsync(user.user_id, sessionId);
-        var accessToken = _jwtService.GenerateAccessToken(user, roles, sessionId);
-        var newRawRefreshToken = _jwtService.GenerateRefreshToken();
-
-        var refreshExpiry = storedToken.remember_me == true
-            ? DateTime.UtcNow.AddDays(GetConfigInt("Jwt:RememberMeExpirationDays", 30))
-            : DateTime.UtcNow.AddHours(GetConfigInt("Jwt:SessionRefreshTokenHours", 12));
-        var newRefreshEntity = new um_user_refresh_token
+        if (failedMessage != null)
         {
-            user_id = user.user_id,
-            refresh_token = HashRefreshToken(newRawRefreshToken),
-            expiry_date = refreshExpiry,
-            is_revoked = false,
-            remember_me = storedToken.remember_me,
-            createdDate = DateTime.Now,
-            isActive = true,
-            isDeleted = false,
-        };
+            throw new AuthenticationException(failedMessage);
+        }
 
-        await _unitOfWork.RefreshTokens.AddAsync(newRefreshEntity);
-        await _unitOfWork.SaveChangesAsync();
-
-        return new LoginResponseDto
-        {
-            AccessToken = accessToken,
-            RefreshToken = newRawRefreshToken,
-            AccessTokenExpiry = DateTime.UtcNow.AddMinutes(GetConfigInt("Jwt:AccessTokenExpirationMinutes", 15)),
-            RefreshTokenExpiry = newRefreshEntity.expiry_date,
-            User = await MapToUserDto(user),
-        };
+        return response!;
     }
 
     public async Task LogoutAsync(string userId, string refreshToken)
@@ -317,12 +475,13 @@ public class AuthService : IAuthService
         var user = await _unitOfWork.UmUserApp.GetByIdAsync(request.UserId);
         if (user == null || user.isActive != true || user.isDeleted == true)
         {
-            throw new AuthenticationException("User not found.");
+            _passwordHasher.HashPassword(request.CurrentPassword ?? string.Empty);
+            throw new AuthenticationException(InvalidLoginMessage);
         }
 
         if (!_passwordHasher.ValidatePassword(request.CurrentPassword, user.password ?? string.Empty))
         {
-            throw new AuthenticationException("Old password is incorrect.");
+            throw new AuthenticationException(InvalidLoginMessage);
         }
 
         if (!string.Equals(request.NewPassword, request.ConfirmNewPassword, StringComparison.Ordinal))
@@ -330,10 +489,15 @@ public class AuthService : IAuthService
             throw new AuthenticationException("New password and confirmation do not match.");
         }
 
-        var policyError = PasswordPolicy.Validate(request.NewPassword);
+        var policyError = PasswordPolicy.Validate(request.NewPassword, user.user_id);
         if (policyError != null)
         {
             throw new AuthenticationException(policyError);
+        }
+
+        if (await _passwordHistoryService.IsPasswordReusedAsync(user.user_id, user.password, request.NewPassword))
+        {
+            throw new AuthenticationException("Password has been used before. Please use a new password.");
         }
 
         var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(user.user_id);
@@ -343,16 +507,20 @@ public class AuthService : IAuthService
         }
 
         var now = DateTime.Now;
+        await _passwordHistoryService.RecordPasswordAsync(user.user_id, user.password, user.user_id);
         user.password = _passwordHasher.HashPassword(request.NewPassword);
         user.last_password_change_date = now;
         user.modifiedDate = now;
         await _unitOfWork.UmUserApp.UpdateAsync(user);
 
         flag.is_first_login = false;
+        flag.is_login = false;
+        flag.session_id = null;
         flag.last_password_changed_date = now;
         flag.failed_password_attempt_count = 0;
         flag.failed_password_attempt_date = null;
         await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+        await RevokeSessionsAsync(user.user_id);
         await _unitOfWork.SaveChangesAsync();
     }
 
@@ -374,25 +542,35 @@ public class AuthService : IAuthService
             throw new AuthenticationException("New password and confirmation do not match.");
         }
 
-        var policyError = PasswordPolicy.Validate(request.NewPassword);
+        var policyError = PasswordPolicy.Validate(request.NewPassword, user.user_id);
         if (policyError != null)
         {
             throw new AuthenticationException(policyError);
         }
 
+        if (await _passwordHistoryService.IsPasswordReusedAsync(user.user_id, user.password, request.NewPassword))
+        {
+            throw new AuthenticationException("Password has been used before. Please use a new password.");
+        }
+
+        var now = DateTime.Now;
+        await _passwordHistoryService.RecordPasswordAsync(user.user_id, user.password, user.user_id);
         user.password = _passwordHasher.HashPassword(request.NewPassword);
-        user.last_password_change_date = DateTime.Now;
-        user.modifiedDate = DateTime.Now;
+        user.last_password_change_date = now;
+        user.modifiedDate = now;
         await _unitOfWork.UmUserApp.UpdateAsync(user);
 
         var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(userId);
         if (flag != null)
         {
             flag.is_first_login = false;
-            flag.last_password_changed_date = DateTime.Now;
+            flag.is_login = false;
+            flag.session_id = null;
+            flag.last_password_changed_date = now;
             await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
         }
 
+        await RevokeSessionsAsync(userId);
         await _unitOfWork.SaveChangesAsync();
     }
 
@@ -426,41 +604,39 @@ public class AuthService : IAuthService
         };
     }
 
-    private void ApplyPasswordExpiryPolicy(um_user_app user, um_user_app_flag flag, LoginResponseDto response)
+    private static bool IsPasswordExpired(um_user_app user, SecurityPolicySettings policy)
     {
-        var expiryDays = GetConfigInt("AppSettings:PasswordExpiryDays", 90);
-        var warningDays = GetConfigInt("AppSettings:PasswordWarningDays", 10);
-
-        if (expiryDays > 0)
+        if (policy.PasswordExpiryDays <= 0)
         {
-            if (user.last_password_change_date.HasValue)
-            {
-                var lastChange = user.last_password_change_date.Value;
-                var expiryDate = lastChange.AddDays(expiryDays);
-                var warningDate = expiryDate.AddDays(-warningDays);
-                var forceChangeDate = expiryDate.AddDays(-1);
+            return false;
+        }
 
-                if (DateTime.Now >= expiryDate)
-                {
-                    response.IsPasswordExpiry = true;
-                    response.PasswordWarning = "Your password has expired. Please contact support to reset your password.";
-                    response.UrlDestination = "login";
-                }
-                else if (DateTime.Now >= forceChangeDate)
-                {
-                    response.PasswordWarning = $"Your password will expire in {(expiryDate - DateTime.Now).Days} days. Please change it soon.";
-                    response.UrlDestination = "changepassword";
-                }
-                else if (DateTime.Now >= warningDate)
-                {
-                    response.PasswordWarning = $"Your password will expire in {(expiryDate - DateTime.Now).Days} days. Please change it soon.";
-                }
-            }
-            else
+        var lastChange = user.last_password_change_date ?? DateTime.Now.AddDays(-7);
+        return DateTime.Now >= lastChange.AddDays(policy.PasswordExpiryDays);
+    }
+
+    private static void ApplyPasswordExpiryPolicy(
+        um_user_app user,
+        um_user_app_flag flag,
+        SecurityPolicySettings policy,
+        LoginResponseDto response)
+    {
+        if (policy.PasswordExpiryDays > 0)
+        {
+            var lastChange = user.last_password_change_date ?? DateTime.Now.AddDays(-7);
+            var expiryDate = lastChange.AddDays(policy.PasswordExpiryDays);
+            var warningDate = expiryDate.AddDays(-policy.PasswordWarningDays);
+
+            if (DateTime.Now >= expiryDate)
             {
                 response.IsPasswordExpiry = true;
-                response.PasswordWarning = "Your password does not have a set expiry. Please change your password.";
+                response.PasswordWarning = "Your password has expired. Please change your password.";
                 response.UrlDestination = "changepassword";
+            }
+            else if (policy.PasswordWarningDays > 0 && DateTime.Now >= warningDate)
+            {
+                var remainingDays = Math.Max(0, (int)Math.Ceiling((expiryDate - DateTime.Now).TotalDays));
+                response.PasswordWarning = $"Your password will expire in {remainingDays} day(s). Please change it soon.";
             }
         }
 
@@ -471,21 +647,92 @@ public class AuthService : IAuthService
         }
     }
 
-    private async Task RevokeStoredRefreshTokenAsync(um_user_refresh_token storedToken)
-    {
-        storedToken.is_revoked = true;
-        storedToken.modifiedDate = DateTime.Now;
-        await _unitOfWork.RefreshTokens.UpdateAsync(storedToken);
-    }
-
-    private async Task ExpireIdleSessionAsync(string userId, um_user_app_flag flag, string sessionId)
+    private async Task RevokeSessionsAsync(string userId)
     {
         await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(userId);
-        flag.is_login = false;
-        flag.session_id = null;
-        await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
         await _unitOfWork.UmUserAppSession.RemoveAsync(userId);
-        await _sessionNotifier.NotifySessionIdleExpiredAsync(userId, sessionId);
+        await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(userId, null, DateTime.UtcNow);
+    }
+
+    private async Task HandleRefreshTokenReuseAsync(um_user_refresh_token storedToken)
+    {
+        var userId = storedToken.user_id;
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return;
+        }
+
+        string? revokedSessionId = null;
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
+        try
+        {
+            await _unitOfWork.RefreshTokens.RevokeAllActiveForReuseAsync(
+                userId,
+                DateTime.Now,
+                _currentUser.UserId ?? "system",
+                "REFRESH_TOKEN_REUSE");
+
+            var flag = await _unitOfWork.UmUserAppFlag.GetByUserIdAsync(userId);
+            if (flag != null)
+            {
+                revokedSessionId = flag.session_id;
+                flag.is_login = false;
+                flag.session_id = null;
+                await _unitOfWork.UmUserAppFlag.UpdateAsync(flag);
+            }
+
+            await _unitOfWork.UmUserAppSession.RemoveAsync(userId);
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
+
+        if (!string.IsNullOrWhiteSpace(revokedSessionId))
+        {
+            await _sessionNotifier.NotifySessionRevokedAsync(userId, revokedSessionId);
+        }
+    }
+
+    private static bool IsWithinRotationGracePeriod(
+        um_user_refresh_token storedToken,
+        DateTime now)
+    {
+        if (!string.Equals(storedToken.revoked_reason, "REFRESH_ROTATION", StringComparison.Ordinal)
+            || !storedToken.modifiedDate.HasValue)
+        {
+            return false;
+        }
+
+        var age = now - storedToken.modifiedDate.Value;
+        return age >= TimeSpan.Zero && age <= RefreshRotationGracePeriod;
+    }
+
+    private static DateTime ResolveLockoutUntil(um_user_app_flag flag, int lockoutMinutes)
+    {
+        if (flag.lockout_until.HasValue)
+        {
+            return flag.lockout_until.Value;
+        }
+
+        if (flag.last_locked_out_date.HasValue)
+        {
+            return flag.last_locked_out_date.Value.AddMinutes(Math.Max(1, lockoutMinutes));
+        }
+
+        // Data legacy yang terkunci tanpa timestamp tidak boleh terkunci permanen.
+        return DateTime.MinValue;
+    }
+
+    private static TimeSpan GetLockoutDuration(int level, int lockoutMinutes)
+    {
+        var baseMinutes = Math.Max(1, lockoutMinutes);
+        var exponent = Math.Clamp(level - 1, 0, 10);
+        var minutes = baseMinutes * Math.Pow(2, exponent);
+        return TimeSpan.FromMinutes(Math.Min(minutes, TimeSpan.FromHours(24).TotalMinutes));
     }
 
     private TimeSpan GetIdleTimeout()

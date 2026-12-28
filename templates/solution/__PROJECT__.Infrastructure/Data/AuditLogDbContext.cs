@@ -15,6 +15,7 @@ public class AuditLogDbContext : DbContext
     public DbSet<tb_audit_trail_detail> tb_audit_trail_detail => Set<tb_audit_trail_detail>();
     public DbSet<tb_log> tb_log => Set<tb_log>();
     public DbSet<tb_log_activity> tb_log_activity => Set<tb_log_activity>();
+    public DbSet<tb_rate_limit_counter> tb_rate_limit_counter => Set<tb_rate_limit_counter>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -34,6 +35,15 @@ public class AuditLogDbContext : DbContext
             entity.HasIndex(e => new { e.user_id, e.created_date });
             entity.HasIndex(e => new { e.status_code, e.created_date });
             entity.HasIndex(e => e.correlation_id);
+        });
+
+        modelBuilder.Entity<tb_rate_limit_counter>(entity =>
+        {
+            entity.ToTable("tb_rate_limit_counter");
+            entity.HasKey(e => e.id);
+            entity.Property(e => e.id).ValueGeneratedOnAdd();
+            entity.HasIndex(e => new { e.counter_key, e.period }).IsUnique();
+            entity.HasIndex(e => e.expires_at);
         });
     }
 }

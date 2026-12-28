@@ -36,24 +36,36 @@ public static class ParameterSeeder
     {
         foreach (var card in Cards)
         {
-            if (await context.tb_parameter_system.AnyAsync(e => e.table_name == card.TableName, cancellationToken))
+            var existing = await context.tb_parameter_system
+                .FirstOrDefaultAsync(e => e.table_name == card.TableName, cancellationToken);
+            var makerUrl = card.TableName == "tb_screen_menu"
+                ? "/dashboard/maintenance/screen-menu-editor"
+                : $"/dashboard/maintenance/parameter-system/maker/{card.TableName}";
+            var approvalUrl = $"/dashboard/maintenance/parameter-system/approval/{card.TableName}";
+
+            if (existing == null)
             {
+                await context.tb_parameter_system.AddAsync(new tb_parameter_system
+                {
+                    table_name = card.TableName,
+                    description = card.Description,
+                    param_maker_url = makerUrl,
+                    param_approval_url = approvalUrl,
+                    is_param_maker = true,
+                    is_param_approval = true,
+                    is_param_upload = false,
+                    icon = card.Icon,
+                }, cancellationToken);
                 continue;
             }
 
-            await context.tb_parameter_system.AddAsync(new tb_parameter_system
-            {
-                table_name = card.TableName,
-                description = card.Description,
-                param_maker_url = card.TableName == "tb_screen_menu"
-                    ? "/dashboard/maintenance/screen-menu-editor"
-                    : $"/dashboard/maintenance/parameter-system/maker/{card.TableName}",
-                param_approval_url = $"/dashboard/maintenance/parameter-system/approval/{card.TableName}",
-                is_param_maker = true,
-                is_param_approval = true,
-                is_param_upload = false,
-                icon = card.Icon,
-            }, cancellationToken);
+            existing.description = card.Description;
+            existing.param_maker_url = makerUrl;
+            existing.param_approval_url = approvalUrl;
+            existing.is_param_maker = true;
+            existing.is_param_approval = true;
+            existing.is_param_upload = false;
+            existing.icon = card.Icon;
         }
 
         await context.SaveChangesAsync(cancellationToken);
@@ -180,15 +192,30 @@ public static class ParameterSeeder
         CancellationToken cancellationToken,
         IEnumerable<tb_parameter_system_detail> fields)
     {
-        if (await context.tb_parameter_system_detail.AnyAsync(e => e.table_name == tableName, cancellationToken))
-        {
-            return;
-        }
+        var existingByFieldName = (await context.tb_parameter_system_detail
+                .Where(e => e.table_name == tableName)
+                .ToListAsync(cancellationToken))
+            .GroupBy(e => e.field_name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(e => e.Key, e => e.First(), StringComparer.OrdinalIgnoreCase);
 
         foreach (var field in fields)
         {
             field.table_name = tableName;
-            await context.tb_parameter_system_detail.AddAsync(field, cancellationToken);
+            if (!existingByFieldName.TryGetValue(field.field_name, out var existing))
+            {
+                await context.tb_parameter_system_detail.AddAsync(field, cancellationToken);
+                existingByFieldName[field.field_name] = field;
+                continue;
+            }
+
+            existing.field_desc = field.field_desc;
+            existing.field_key = field.field_key;
+            existing.field_type = field.field_type;
+            existing.field_reff = field.field_reff;
+            existing.is_mandatory = field.is_mandatory;
+            existing.is_group_by = field.is_group_by;
+            existing.is_orderable = field.is_orderable;
+            existing.add_class = field.add_class;
         }
 
         await context.SaveChangesAsync(cancellationToken);
@@ -218,8 +245,15 @@ public static class ParameterSeeder
         var now = DateTime.Now;
         var defaults = new (string Code, string Name, string Value)[]
         {
-            ("V030", "Password expiry days", "90"),
-            ("V031", "Password warning days before expiry", "10"),
+            ("TRESETMIN", "Password reset token expiry minutes", "60"),
+            ("TACTVDAY", "Activation token expiry days", "7"),
+            ("TRETRYMAX", "Email retry max attempts", "3"),
+            ("TSHOWMIN", "Admin one-time link expiry minutes", "30"),
+            ("PWDEXDAY", "Password expiry days", "30"),
+            ("PWDWARNDAY", "Password warning days before expiry", "7"),
+            ("PWDHISTCNT", "Password history count", "5"),
+            ("LOCKOUTMIN", "Account lockout duration minutes", "15"),
+            ("LOGIN2FA", "Login 2FA enabled", "false"),
             ("V001", "Default age for rate in input", "35"),
             ("V005", "Default Plafon Max Capital", "0"),
             ("V006", "Default percent allocate gaji", "0"),
@@ -233,16 +267,42 @@ public static class ParameterSeeder
 
         foreach (var item in defaults)
         {
-            if (await context.rf_default_value.AnyAsync(e => e.def_code == item.Code, cancellationToken))
+            var existing = await context.rf_default_value
+                .FirstOrDefaultAsync(e => e.def_code == item.Code, cancellationToken);
+            if (existing != null)
             {
+                if (!string.Equals(existing.def_name, item.Name, StringComparison.Ordinal))
+                {
+                    existing.def_name = item.Name;
+                }
+
                 continue;
+            }
+
+            var defaultValue = item.Value;
+            var legacyCode = item.Code switch
+            {
+                "PWDEXDAY" => "V030",
+                "PWDWARNDAY" => "V031",
+                _ => null,
+            };
+            if (legacyCode != null)
+            {
+                var legacyValue = await context.rf_default_value
+                    .Where(e => e.def_code == legacyCode)
+                    .Select(e => e.def_value)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (!string.IsNullOrWhiteSpace(legacyValue))
+                {
+                    defaultValue = legacyValue;
+                }
             }
 
             await context.rf_default_value.AddAsync(new rf_default_value
             {
                 def_code = item.Code,
                 def_name = item.Name,
-                def_value = item.Value,
+                def_value = defaultValue,
                 statusApproval = Const.StatusApproval.APPROVED,
                 isActive = true,
                 isDeleted = false,
@@ -251,214 +311,294 @@ public static class ParameterSeeder
             }, cancellationToken);
         }
 
-        if (!await context.rf_message.AnyAsync(cancellationToken))
+        var messages = new (string Code, string Name)[]
         {
-            var messages = new (string Code, string Name)[]
-            {
-                ("00", "Data berhasil di proses."),
-                ("02", "Akun Anda telah di blokir."),
-                ("03", "Salah password / sisa percobaan."),
-                ("04", "First login, silakan ubah password."),
-                ("11", "User Id sudah digunakan."),
-                ("15", "Menu Unique sudah digunakan."),
-                ("16", "Sesi Anda sudah habis."),
-                ("19", "Data berhasil ditambahkan."),
-                ("22", "Data berhasil diubah dan menunggu persetujuan."),
-                ("25", "Data telah disetujui."),
-            };
+            ("00", "Data berhasil di proses."),
+            ("02", "Akun Anda telah di blokir."),
+            ("03", "Salah password / sisa percobaan."),
+            ("04", "First login, silakan ubah password."),
+            ("11", "User Id sudah digunakan."),
+            ("15", "Menu Unique sudah digunakan."),
+            ("16", "Sesi Anda sudah habis."),
+            ("19", "Data berhasil ditambahkan."),
+            ("22", "Data berhasil diubah dan menunggu persetujuan."),
+            ("25", "Data telah disetujui."),
+        };
+        var existingMessageCodes = await context.rf_message
+            .Select(e => e.message_code)
+            .ToHashSetAsync(cancellationToken);
 
-            foreach (var item in messages)
+        foreach (var item in messages)
+        {
+            if (existingMessageCodes.Contains(item.Code))
             {
-                await context.rf_message.AddAsync(new rf_message
-                {
-                    message_code = item.Code,
-                    message_name = item.Name,
-                    statusApproval = Const.StatusApproval.APPROVED,
-                    isActive = true,
-                    isDeleted = false,
-                    isDefault = item.Code == "00",
-                    createdBy = "system",
-                    createdDate = now,
-                }, cancellationToken);
+                continue;
             }
+
+            await context.rf_message.AddAsync(new rf_message
+            {
+                message_code = item.Code,
+                message_name = item.Name,
+                statusApproval = Const.StatusApproval.APPROVED,
+                isActive = true,
+                isDeleted = false,
+                isDefault = item.Code == "00",
+                createdBy = "system",
+                createdDate = now,
+            }, cancellationToken);
+            existingMessageCodes.Add(item.Code);
         }
 
         await context.SaveChangesAsync(cancellationToken);
     }
 
+    private static bool IsSystemManaged(string? modifiedBy)
+        => string.IsNullOrWhiteSpace(modifiedBy)
+           || string.Equals(modifiedBy, "system", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task EnsureChildAsync(
+        __PROJECT__DbContext context,
+        string id,
+        Action<tb_screen_menu_child> apply,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var existing = await context.tb_screen_menu_child
+            .FirstOrDefaultAsync(e => e.screen_menu_child_id == id, cancellationToken);
+        if (existing == null)
+        {
+            existing = new tb_screen_menu_child
+            {
+                screen_menu_child_id = id,
+                createdBy = "system",
+                createdDate = now,
+            };
+            apply(existing);
+            await context.tb_screen_menu_child.AddAsync(existing, cancellationToken);
+            return;
+        }
+
+        if (!IsSystemManaged(existing.modifiedBy))
+        {
+            return;
+        }
+
+        apply(existing);
+    }
+
+    private static async Task EnsureScreenAsync(
+        __PROJECT__DbContext context,
+        string id,
+        Action<tb_screen_menu> apply,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var existing = await context.tb_screen_menu
+            .FirstOrDefaultAsync(e => e.id == id, cancellationToken);
+        if (existing == null)
+        {
+            existing = new tb_screen_menu
+            {
+                id = id,
+                createdBy = "system",
+                createdDate = now,
+            };
+            apply(existing);
+            await context.tb_screen_menu.AddAsync(existing, cancellationToken);
+            return;
+        }
+
+        if (!IsSystemManaged(existing.modifiedBy))
+        {
+            return;
+        }
+
+        apply(existing);
+    }
+
+    private static async Task EnsureImportProcessAsync(
+        __PROJECT__DbContext context,
+        string id,
+        Action<tb_screen_menu_import_excel_process> apply,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var existing = await context.tb_screen_menu_import_excel_process
+            .FirstOrDefaultAsync(e => e.screen_menu_import_excel_process_id == id, cancellationToken);
+        if (existing == null)
+        {
+            existing = new tb_screen_menu_import_excel_process
+            {
+                screen_menu_import_excel_process_id = id,
+                createdBy = "system",
+                createdDate = now,
+            };
+            apply(existing);
+            await context.tb_screen_menu_import_excel_process.AddAsync(existing, cancellationToken);
+            return;
+        }
+
+        if (!IsSystemManaged(existing.modifiedBy))
+        {
+            return;
+        }
+
+        apply(existing);
+    }
+
     private static async Task SeedScreensAsync(__PROJECT__DbContext context, CancellationToken cancellationToken)
     {
-        if (!await context.tb_screen_menu_child.AnyAsync(e => e.screen_menu_child_id == "SMC-DEFAULT-VALUE", cancellationToken))
-        {
-            await context.tb_screen_menu_child.AddAsync(new tb_screen_menu_child
-            {
-                screen_menu_child_id = "SMC-DEFAULT-VALUE",
-                description = "Default Value Modal",
-                type = "modal",
-                modal_field = "[DefCode|Code:v];[DefName|Name:v];[DefValue|Value:v];[IsActive|Active:cb]",
-                modal_detail_field_query = "SELECT def_code AS DefCode, def_name AS DefName, def_value AS DefValue, is_active AS IsActive FROM rf_default_value WHERE def_code = '{0}'",
-                modal_detail_field_query_param = "[DefCode]",
-                modal_save_process_query = "MERGE rf_default_value AS target USING (SELECT '{0}' AS def_code) AS source ON target.def_code = source.def_code WHEN MATCHED THEN UPDATE SET def_name = '{1}', def_value = '{2}', is_active = {3} WHEN NOT MATCHED THEN INSERT (def_code, def_name, def_value, is_active) VALUES ('{0}', '{1}', '{2}', {3});",
-                modal_save_process_query_param = "[DefCode];[DefName];[DefValue];[IsActive]",
-                isActive = true,
-                isDeleted = false,
-                createdBy = "system",
-                createdDate = DateTime.Now,
-            }, cancellationToken);
-        }
+        var now = DateTime.Now;
 
-        if (!await context.tb_screen_menu_child.AnyAsync(e => e.screen_menu_child_id == "SMC-URL-DEMO", cancellationToken))
+        await EnsureChildAsync(context, "SMC-DEFAULT-VALUE", child =>
         {
-            await context.tb_screen_menu_child.AddAsync(new tb_screen_menu_child
-            {
-                screen_menu_child_id = "SMC-URL-DEMO",
-                description = "Default Value URL",
-                type = "url",
-                url_action = "https://example.com/?code={0}",
-                url_action_param = "[def_code]",
-                isActive = true,
-                isDeleted = false,
-                createdBy = "system",
-                createdDate = DateTime.Now,
-            }, cancellationToken);
-        }
+            child.description = "Default Value Modal";
+            child.type = "modal";
+            child.modal_field = "[DefCode|Code:v];[DefName|Name:v];[DefValue|Value:v];[IsActive|Active:cb]";
+            child.modal_detail_field_query = "SELECT def_code AS DefCode, def_name AS DefName, def_value AS DefValue, is_active AS IsActive FROM rf_default_value WHERE def_code = '{0}'";
+            child.modal_detail_field_query_param = "[DefCode]";
+            child.modal_save_process_query = "MERGE rf_default_value AS target USING (SELECT '{0}' AS def_code) AS source ON target.def_code = source.def_code WHEN MATCHED THEN UPDATE SET def_name = '{1}', def_value = '{2}', is_active = {3} WHEN NOT MATCHED THEN INSERT (def_code, def_name, def_value, is_active) VALUES ('{0}', '{1}', '{2}', {3});";
+            child.modal_save_process_query_param = "[DefCode];[DefName];[DefValue];[IsActive]";
+            child.isActive = true;
+            child.isDeleted = false;
+        }, now, cancellationToken);
 
-        if (!await context.tb_screen_menu.AnyAsync(e => e.id == "SM-URL-DEMO", cancellationToken))
+        await EnsureChildAsync(context, "SMC-URL-DEMO", child =>
         {
-            await context.tb_screen_menu.AddAsync(new tb_screen_menu
-            {
-                id = "SM-URL-DEMO",
-                description = "URL Demo",
-                has_button_load = true,
-                has_button_process = false,
-                has_button_generate_txt = false,
-                has_button_export_excel = false,
-                has_button_add = false,
-                has_button_delete = false,
-                has_action_row = true,
-                has_button_import_excel = false,
-                field_filter = "[DefCode|Code:v];[DefName|Name:v]",
-                query_load = "SELECT def_code, def_name FROM rf_default_value",
-                screen_menu_child_id = "SMC-URL-DEMO",
-                statusApproval = Const.StatusApproval.APPROVED,
-                isActive = true,
-                isDeleted = false,
-                createdBy = "system",
-                createdDate = DateTime.Now,
-            }, cancellationToken);
-        }
+            child.description = "Default Value URL";
+            child.type = "url";
+            child.url_action = "https://example.com/?code={0}";
+            child.url_action_param = "[def_code]";
+            child.isActive = true;
+            child.isDeleted = false;
+        }, now, cancellationToken);
 
-        if (!await context.tb_screen_menu.AnyAsync(e => e.id == "SM-LOG", cancellationToken))
+        await EnsureScreenAsync(context, "SM-URL-DEMO", screen =>
         {
-            await context.tb_screen_menu.AddAsync(new tb_screen_menu
-            {
-                id = "SM-LOG",
-                description = "Log",
-                has_button_load = true,
-                has_button_export_excel = true,
-                has_button_process = false,
-                has_button_generate_txt = false,
-                has_button_add = false,
-                has_button_delete = false,
-                has_action_row = false,
-                has_button_import_excel = false,
-                field_filter = "[LogType|Log Type:l:SELECT DISTINCT log_type as value, log_type as text FROM [dbo].[tb_log]];[DateFrom|From Date:d];[DateTo|To Date:d]",
-                query_load = "SELECT log_type, log_msg, created_date, created_by FROM [dbo].[tb_log] WHERE log_type NOT LIKE '%Check User Login%' AND log_type NOT LIKE '%CheckSession%' AND log_type NOT LIKE '%Check Group Login%'",
-                statusApproval = Const.StatusApproval.APPROVED,
-                isActive = true,
-                isDeleted = false,
-                createdBy = "system",
-                createdDate = DateTime.Now,
-            }, cancellationToken);
-        }
+            screen.description = "URL Demo";
+            screen.has_button_load = true;
+            screen.has_button_process = false;
+            screen.has_button_generate_txt = false;
+            screen.has_button_export_excel = false;
+            screen.has_button_add = false;
+            screen.has_button_delete = false;
+            screen.has_action_row = true;
+            screen.has_button_import_excel = false;
+            screen.field_filter = "[DefCode|Code:v];[DefName|Name:v]";
+            screen.query_load = "SELECT def_code, def_name FROM rf_default_value";
+            screen.screen_menu_child_id = "SMC-URL-DEMO";
+            screen.statusApproval = Const.StatusApproval.APPROVED;
+            screen.isActive = true;
+            screen.isDeleted = false;
+        }, now, cancellationToken);
 
-        if (!await context.tb_screen_menu_import_excel_process.AnyAsync(e => e.screen_menu_import_excel_process_id == "IMP-DEFAULT-VALUE", cancellationToken))
+        await EnsureScreenAsync(context, "SM-LOG", screen =>
         {
-            await context.tb_screen_menu_import_excel_process.AddAsync(new tb_screen_menu_import_excel_process
-            {
-                screen_menu_import_excel_process_id = "IMP-DEFAULT-VALUE",
-                description = "Import Default Value",
-                table_name = "rf_default_value",
-                field_input = "Code=def_code,Name=def_name,Value=def_value,Active=is_active",
-                with_approval = false,
-                isActive = true,
-                isDeleted = false,
-                createdBy = "system",
-                createdDate = DateTime.Now,
-            }, cancellationToken);
-        }
+            screen.description = "Log";
+            screen.has_button_load = true;
+            screen.has_button_export_excel = true;
+            screen.has_button_process = false;
+            screen.has_button_generate_txt = false;
+            screen.has_button_add = false;
+            screen.has_button_delete = false;
+            screen.has_action_row = false;
+            screen.has_button_import_excel = false;
+            screen.field_filter = "[LogType|Log Type:l:SELECT DISTINCT log_type as value, log_type as text FROM [dbo].[tb_log]];[DateFrom|From Date:d];[DateTo|To Date:d]";
+            screen.query_load = "SELECT log_type, log_msg, created_date, created_by FROM [dbo].[tb_log] WHERE log_type NOT LIKE '%Check User Login%' AND log_type NOT LIKE '%CheckSession%' AND log_type NOT LIKE '%Check Group Login%'";
+            screen.statusApproval = Const.StatusApproval.APPROVED;
+            screen.isActive = true;
+            screen.isDeleted = false;
+        }, now, cancellationToken);
 
-        if (!await context.tb_screen_menu.AnyAsync(e => e.id == "SM-DEFAULT-VALUE", cancellationToken))
+        await EnsureImportProcessAsync(context, "IMP-DEFAULT-VALUE", import =>
         {
-            await context.tb_screen_menu.AddAsync(new tb_screen_menu
-            {
-                id = "SM-DEFAULT-VALUE",
-                description = "Default Value",
-                has_button_load = true,
-                has_button_process = false,
-                has_button_generate_txt = true,
-                has_button_export_excel = true,
-                has_button_add = true,
-                has_button_delete = true,
-                has_action_row = true,
-                has_button_import_excel = true,
-                field_filter = "[DefCode|Code:v];[DefName|Name:v];[IsActive|Active:cb]",
-                query_load = "SELECT def_code, def_name, def_value, is_active FROM rf_default_value WHERE COALESCE({0}, '') = '' OR def_code LIKE '%' + COALESCE({0}, '') + '%' OR def_name LIKE '%' + COALESCE({0}, '') + '%'",
-                query_load_param = "[searchTerm]",
-                query_delete = "DELETE FROM rf_default_value WHERE def_code = '{0}'",
-                query_delete_param = "[def_code]",
-                screen_menu_child_id = "SMC-DEFAULT-VALUE",
-                screen_menu_import_excel_process_id = "IMP-DEFAULT-VALUE",
-                statusApproval = Const.StatusApproval.APPROVED,
-                isActive = true,
-                isDeleted = false,
-                createdBy = "system",
-                createdDate = DateTime.Now,
-            }, cancellationToken);
-        }
+            import.description = "Import Default Value";
+            import.table_name = "rf_default_value";
+            import.field_input = "Code=def_code,Name=def_name,Value=def_value,Active=is_active";
+            import.with_approval = false;
+            import.isActive = true;
+            import.isDeleted = false;
+        }, now, cancellationToken);
+
+        await EnsureScreenAsync(context, "SM-DEFAULT-VALUE", screen =>
+        {
+            screen.description = "Default Value";
+            screen.has_button_load = true;
+            screen.has_button_process = false;
+            screen.has_button_generate_txt = true;
+            screen.has_button_export_excel = true;
+            screen.has_button_add = true;
+            screen.has_button_delete = true;
+            screen.has_action_row = true;
+            screen.has_button_import_excel = true;
+            screen.field_filter = "[DefCode|Code:v];[DefName|Name:v];[IsActive|Active:cb]";
+            screen.query_load = "SELECT def_code, def_name, def_value, is_active FROM rf_default_value WHERE COALESCE({0}, '') = '' OR def_code LIKE '%' + COALESCE({0}, '') + '%' OR def_name LIKE '%' + COALESCE({0}, '') + '%'";
+            screen.query_load_param = "[searchTerm]";
+            screen.query_delete = "DELETE FROM rf_default_value WHERE def_code = '{0}'";
+            screen.query_delete_param = "[def_code]";
+            screen.screen_menu_child_id = "SMC-DEFAULT-VALUE";
+            screen.screen_menu_import_excel_process_id = "IMP-DEFAULT-VALUE";
+            screen.statusApproval = Const.StatusApproval.APPROVED;
+            screen.isActive = true;
+            screen.isDeleted = false;
+        }, now, cancellationToken);
 
         await context.SaveChangesAsync(cancellationToken);
     }
 
     private static async Task SeedReportAsync(__PROJECT__DbContext context, CancellationToken cancellationToken)
     {
-        if (await context.tb_report_set.AnyAsync(e => e.id == "LOG", cancellationToken))
+        var now = DateTime.Now;
+        var report = await context.tb_report_set
+            .FirstOrDefaultAsync(e => e.id == "LOG", cancellationToken);
+        if (report == null)
+        {
+            report = new tb_report_set
+            {
+                id = "LOG",
+                createdBy = "system",
+                createdDate = now,
+            };
+            context.tb_report_set.Add(report);
+        }
+        else if (!IsSystemManaged(report.modifiedBy))
         {
             return;
         }
 
-        await context.tb_report_set.AddAsync(new tb_report_set
-        {
-            id = "LOG",
-            name = "Log",
-            query_list = "SELECT log_type, log_msg, created_date, created_by FROM [dbo].[tb_log] WHERE log_type NOT LIKE '%Check User Login%' AND log_type NOT LIKE '%CheckSession%' AND log_type NOT LIKE '%Check Group Login%'",
-            statusApproval = Const.StatusApproval.APPROVED,
-            isActive = true,
-            isDeleted = false,
-            createdBy = "system",
-            createdDate = DateTime.Now,
-        }, cancellationToken);
+        report.name = "Log";
+        report.query_list = "SELECT log_type, log_msg, created_date, created_by FROM [dbo].[tb_log] WHERE log_type NOT LIKE '%Check User Login%' AND log_type NOT LIKE '%CheckSession%' AND log_type NOT LIKE '%Check Group Login%'";
+        report.statusApproval = Const.StatusApproval.APPROVED;
+        report.isActive = true;
+        report.isDeleted = false;
         await context.SaveChangesAsync(cancellationToken);
     }
 
     private static async Task SeedAccessAsync(__PROJECT__DbContext context, CancellationToken cancellationToken)
     {
-        if (await context.rf_group_access_report_set.AnyAsync(e => e.id == "GA001", cancellationToken))
+        var now = DateTime.Now;
+        var access = await context.rf_group_access_report_set
+            .FirstOrDefaultAsync(e => e.id == "GA001", cancellationToken);
+        if (access == null)
+        {
+            access = new rf_group_access_report_set
+            {
+                id = "GA001",
+                createdBy = "system",
+                createdDate = now,
+            };
+            context.rf_group_access_report_set.Add(access);
+        }
+        else if (!IsSystemManaged(access.modifiedBy))
         {
             return;
         }
 
-        await context.rf_group_access_report_set.AddAsync(new rf_group_access_report_set
-        {
-            id = "GA001",
-            group_id = Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE,
-            report_set_id = "LOG",
-            statusApproval = Const.StatusApproval.APPROVED,
-            isActive = true,
-            isDeleted = false,
-            createdBy = "system",
-            createdDate = DateTime.Now,
-        }, cancellationToken);
+        access.group_id = Const.DEFAULT_GROUP_ID_ADMINISTRATOR_CODE;
+        access.report_set_id = "LOG";
+        access.statusApproval = Const.StatusApproval.APPROVED;
+        access.isActive = true;
+        access.isDeleted = false;
         await context.SaveChangesAsync(cancellationToken);
     }
 }

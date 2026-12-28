@@ -18,6 +18,8 @@ public class ApprovalService : IApprovalService
     private readonly ICurrentUserService _currentUser;
     private readonly INotificationService _notificationService;
     private readonly IErrorLogService _errorLog;
+    private readonly IPasswordHistoryService _passwordHistoryService;
+    private readonly IAccountActivationService _accountActivationService;
 
     public ApprovalService(
         IUnitOfWork unitOfWork,
@@ -25,7 +27,9 @@ public class ApprovalService : IApprovalService
         AuditLogDbContext audit,
         ICurrentUserService currentUser,
         INotificationService notificationService,
-        IErrorLogService errorLog)
+        IErrorLogService errorLog,
+        IPasswordHistoryService passwordHistoryService,
+        IAccountActivationService accountActivationService)
     {
         _unitOfWork = unitOfWork;
         _queryService = queryService;
@@ -33,6 +37,8 @@ public class ApprovalService : IApprovalService
         _currentUser = currentUser;
         _notificationService = notificationService;
         _errorLog = errorLog;
+        _passwordHistoryService = passwordHistoryService;
+        _accountActivationService = accountActivationService;
     }
 
     private string Actor => _currentUser.UserId ?? "system";
@@ -49,15 +55,6 @@ public class ApprovalService : IApprovalService
         if (pending == null)
         {
             return Fail("Pending request not found.");
-        }
-
-        if (pending.approval_type_id == Const.ApprovalType.ADD)
-        {
-            if (string.IsNullOrWhiteSpace(pending.password))
-            {
-                return Fail("Password payload is missing.");
-            }
-
         }
 
         await using var transaction = await _unitOfWork.BeginTransactionAsync();
@@ -85,8 +82,8 @@ public class ApprovalService : IApprovalService
                 }
 
                 ApplyUserFields(user, pending);
-                user.password = pending.password;
-                user.last_password_change_date = now;
+                user.password = null;
+                user.last_password_change_date = null;
                 user.statusApproval = Const.StatusApproval.APPROVED;
                 user.isActive = pending.is_active != false;
                 user.isDeleted = false;
@@ -96,7 +93,8 @@ public class ApprovalService : IApprovalService
                 user.approvedDate = now;
 
                 await EnsureUserRoleAsync(pending, now, resetPermissions: true);
-                await EnsureUserFlagAsync(pending.user_id, now, isNew: true, passwordChanged: true);
+                await EnsureUserFlagAsync(pending.user_id, now, isNew: true, passwordChanged: false);
+                await _accountActivationService.RequestActivationAsync(user);
             }
             else if (pending.approval_type_id == Const.ApprovalType.MODIFIED)
             {
@@ -106,8 +104,13 @@ public class ApprovalService : IApprovalService
                 }
 
                 ApplyUserFields(user, pending);
-                if (!string.IsNullOrWhiteSpace(pending.password))
+                var passwordChanged = !string.IsNullOrWhiteSpace(pending.password);
+                if (passwordChanged)
                 {
+                    await _passwordHistoryService.RecordPasswordAsync(
+                        user.user_id,
+                        user.password,
+                        pending.created_by ?? Actor);
                     user.password = pending.password;
                     user.last_password_change_date = now;
                 }
@@ -120,7 +123,13 @@ public class ApprovalService : IApprovalService
                 user.modifiedDate = pending.created_date;
 
                 await EnsureUserRoleAsync(pending, now, resetPermissions: false);
-                await EnsureUserFlagAsync(pending.user_id, now, isNew: false, passwordChanged: !string.IsNullOrWhiteSpace(pending.password));
+                await EnsureUserFlagAsync(pending.user_id, now, isNew: false, passwordChanged: passwordChanged);
+                if (passwordChanged)
+                {
+                    await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(pending.user_id);
+                    await _unitOfWork.UmUserAppSession.RemoveAsync(pending.user_id);
+                    await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(pending.user_id, null, DateTime.UtcNow);
+                }
             }
             else if (pending.approval_type_id == Const.ApprovalType.DELETE)
             {
@@ -152,6 +161,10 @@ public class ApprovalService : IApprovalService
                     flag.is_login = false;
                     flag.session_id = null;
                 }
+
+                await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(pending.user_id);
+                await _unitOfWork.UmUserAppSession.RemoveAsync(pending.user_id);
+                await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(pending.user_id, null, DateTime.UtcNow);
             }
             else
             {

@@ -32,4 +32,7 @@ public partial class tb_parameter_system_detail
 
     [StringLength(2000)]
     public string? add_class { get; set; }
+
+    [Column("row_version")]
+    public byte[] row_version { get; set; } = Array.Empty<byte>();
 }
