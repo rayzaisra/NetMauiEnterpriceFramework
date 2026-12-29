@@ -5,6 +5,7 @@ namespace __PROJECT__.Application.Interfaces.Repositories;
 public interface IUmGroupAppRepository
 {
     Task<um_group_app?> GetByIdAsync(string groupId, CancellationToken cancellationToken = default);
+    Task<um_group_app?> GetByIdForUpdateAsync(string groupId, CancellationToken cancellationToken = default);
     Task<um_group_app?> GetActiveByIdAsync(string groupId, CancellationToken cancellationToken = default);
     Task<bool> ExistsAnyAsync(string groupId, CancellationToken cancellationToken = default);
     Task<bool> ExistsActiveAsync(string groupId, CancellationToken cancellationToken = default);

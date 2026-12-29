@@ -8,8 +8,11 @@ using Hangfire;
 
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.HttpsPolicy;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -19,6 +22,7 @@ using QuestPDF.Infrastructure;
 
 using Serilog;
 
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Hubs;
 using __PROJECT__.Api.Services;
 using __PROJECT__.Application.DTOs.General;
@@ -54,7 +58,11 @@ if (string.IsNullOrWhiteSpace(encryptionPassphrase) || encryptionPassphrase.Trim
         "Encryption:PassPhrase is required and must be at least 16 characters long.");
 }
 
-builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.AddServerHeader = false;
+    options.Limits.MaxRequestBodySize = 2 * 1024 * 1024;
+});
 QuestPDF.Settings.License = LicenseType.Community;
 
 builder.Host.UseSerilog((context, services, configuration) => configuration
@@ -63,6 +71,70 @@ builder.Host.UseSerilog((context, services, configuration) => configuration
     .Enrich.FromLogContext());
 
 builder.Services.AddControllers();
+builder.Services.Configure<ApiBehaviorOptions>(options =>
+{
+    options.InvalidModelStateResponseFactory = context =>
+    {
+        var errors = context.ModelState
+            .Where(entry => entry.Value?.Errors.Count > 0)
+            .SelectMany(entry => entry.Value!.Errors.Select(error =>
+            {
+                var isBodyParseError = string.Equals(entry.Key, "$", StringComparison.Ordinal)
+                    || error.ErrorMessage?.Contains("Path:", StringComparison.Ordinal) == true
+                    || error.ErrorMessage?.Contains("LineNumber", StringComparison.Ordinal) == true;
+                return new ApiError
+                {
+                    Field = entry.Key ?? string.Empty,
+                    Message = string.IsNullOrWhiteSpace(error.ErrorMessage) || error.Exception != null || isBodyParseError
+                        ? "Invalid value."
+                        : error.ErrorMessage,
+                };
+            }))
+            .Take(100)
+            .ToList();
+        if (errors.Count == 0)
+        {
+            errors.Add(new ApiError { Field = string.Empty, Message = "Invalid request." });
+        }
+
+        return new BadRequestObjectResult(new ApiResponse<string>
+        {
+            Success = false,
+            Message = "Validation failed.",
+            Code = Const.ERROR_CODE,
+            Errors = errors,
+        });
+    };
+});
+builder.Services.Configure<FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = 10 * 1024 * 1024;
+});
+builder.Services.AddRequestTimeouts(options =>
+{
+    options.DefaultPolicy = new RequestTimeoutPolicy
+    {
+        Timeout = TimeSpan.FromSeconds(120),
+        TimeoutStatusCode = StatusCodes.Status504GatewayTimeout,
+        WriteTimeoutResponse = async context =>
+        {
+            context.Response.ContentType = "application/json";
+            var timeoutResponse = new ApiResponse<string>
+            {
+                Success = false,
+                Message = "The request timed out.",
+                Code = Const.ERROR_CODE,
+                Errors = new List<ApiError>
+                {
+                    new() { Field = string.Empty, Message = "Request timed out." },
+                },
+            };
+            await context.Response.WriteAsync(JsonSerializer.Serialize(
+                timeoutResponse,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        },
+    };
+});
 builder.Services.AddSingleton<SessionValidationHubFilter>();
 builder.Services.AddSignalR(options => options.AddFilter<SessionValidationHubFilter>());
 builder.Services.AddEndpointsApiExplorer();
@@ -89,9 +161,12 @@ builder.Services.AddDbContext<AuditLogDbContext>(options => options.UseSqlServer
 
 builder.Services.Configure<ExportOptions>(
     builder.Configuration.GetSection(ExportOptions.SectionName));
+builder.Services.Configure<DynamicOptions>(
+    builder.Configuration.GetSection(DynamicOptions.SectionName));
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<IExportJobRepository, ExportJobRepository>();
 builder.Services.AddScoped<IIdempotencyKeyRepository, IdempotencyKeyRepository>();
+builder.Services.AddScoped<IdempotencyFilter>();
 builder.Services.AddScoped<IExportJobService, ExportJobService>();
 builder.Services.AddScoped<IUmUserAppRepository, UmUserAppRepository>();
 builder.Services.AddScoped<IUmUserGroupRepository, UmUserGroupRepository>();
@@ -379,6 +454,13 @@ if (!app.Environment.IsDevelopment())
 }
 app.UseHttpsRedirection();
 app.UseRouting();
+app.UseRequestTimeouts();
+app.Use(async (context, next) =>
+{
+    context.Items[ApiExceptionMiddleware.RequestTimeoutTokenItemKey] =
+        context.Features.Get<IHttpRequestTimeoutFeature>()?.RequestTimeoutToken ?? context.RequestAborted;
+    await next();
+});
 app.UseCors("AppClient");
 app.UseAuthentication();
 app.UseMiddleware<ApiActivityMiddleware>();

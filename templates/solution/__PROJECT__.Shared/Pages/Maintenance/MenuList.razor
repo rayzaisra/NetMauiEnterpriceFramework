@@ -162,23 +162,14 @@
 
     private async Task OpenEditAsync(MenuListItemDto menu)
     {
-        var parameters = new DialogParameters
+        var detail = await SettingApi.GetMenuAsync(menu.Id);
+        if (detail == null)
         {
-            ["Menu"] = new MenuEditDto
-            {
-                Id = menu.Id,
-                MenuUnique = menu.MenuUnique,
-                MenuName = menu.MenuName,
-                MenuUrl = menu.MenuUrl,
-                ParentLevelId = menu.ParentLevelId,
-                MenuUniqueParent = menu.MenuUniqueParent,
-                MenuIcon = menu.MenuIcon,
-                OrderSeq = menu.OrderSeq,
-                ComponentType = menu.ComponentType,
-                IsActive = menu.IsActive,
-            },
-        };
+            Snackbar.Add(L["SaveFailed"], Severity.Warning);
+            return;
+        }
 
+        var parameters = new DialogParameters { ["Menu"] = detail };
         var dialog = await DialogService.ShowAsync<AddEditMenuDialog>(L["EditMenu"], parameters);
         var result = await dialog.Result;
         if (result is { Canceled: false })

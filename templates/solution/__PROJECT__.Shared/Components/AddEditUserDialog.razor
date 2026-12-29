@@ -95,14 +95,16 @@
 
         if (User != null)
         {
+            var detail = await SettingApi.GetUserAsync(User.UserId);
             _model = new UserEditDto
             {
-                UserId = User.UserId,
-                FullName = User.FullName,
-                Email = User.Email,
-                PhoneNumber = User.PhoneNumber,
-                GenderId = User.GenderId,
-                IsActive = User.IsActive,
+                RowVersion = detail?.RowVersion,
+                UserId = detail?.UserId ?? User.UserId,
+                FullName = detail?.FullName ?? User.FullName,
+                Email = detail?.Email ?? User.Email,
+                PhoneNumber = detail?.PhoneNumber ?? User.PhoneNumber,
+                GenderId = detail?.GenderId ?? User.GenderId,
+                IsActive = detail?.IsActive ?? User.IsActive,
             };
         }
     }

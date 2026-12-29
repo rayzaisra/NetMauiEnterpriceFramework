@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using __PROJECT__.Api.Authorization;
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
@@ -32,15 +33,31 @@ public class ScreenMenuEditorController : ControllerBase
     public async Task<IActionResult> Get(string id)
     {
         var screen = await _screenMenuService.GetAsync(id);
-        return screen == null
-            ? NotFound(ApiResponseFactory.NotFound<ScreenMenuEditDto>("Screen not found."))
-            : Ok(ApiResponseFactory.Success(screen, "Screen retrieved successfully"));
+        if (screen == null)
+        {
+            return NotFound(ApiResponseFactory.NotFound<ScreenMenuEditDto>("Screen not found."));
+        }
+
+        var etag = RowVersionToken.FormatETag(screen.RowVersion);
+        if (etag != null)
+        {
+            Response.Headers.ETag = etag;
+        }
+
+        return Ok(ApiResponseFactory.Success(screen, "Screen retrieved successfully"));
     }
 
     [HttpPost]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-PARAM-MKR")]
+    [Idempotent]
     public async Task<IActionResult> Stage([FromBody] ScreenMenuEditDto dto)
     {
+        var ifMatch = RowVersionToken.FromIfMatch(Request.Headers.IfMatch.ToString());
+        if (ifMatch != null)
+        {
+            dto.RowVersion = ifMatch;
+        }
+
         var result = await _screenMenuService.StageAsync(dto);
         var response = ApiResponseFactory.FromResult(result);
         return result.Success ? Ok(response) : BadRequest(response);

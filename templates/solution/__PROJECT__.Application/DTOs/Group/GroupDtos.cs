@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace __PROJECT__.Application.DTOs.Group;
 
 public class GroupListItemDto
@@ -12,7 +14,14 @@ public class GroupListItemDto
 
 public class GroupEditDto
 {
+    [Required]
+    [StringLength(100)]
+    [RegularExpression(@"^[A-Za-z0-9._-]+$")]
     public string GroupId { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(100)]
     public string? GroupName { get; set; }
+
     public bool IsActive { get; set; } = true;
 }

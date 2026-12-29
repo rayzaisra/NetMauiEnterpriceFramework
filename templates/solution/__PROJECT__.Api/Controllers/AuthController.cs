@@ -8,7 +8,9 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Auth;
 using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
@@ -66,7 +68,7 @@ public class AuthController : ControllerBase
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
-            return Unauthorized(new { message = ex.Message });
+            return Unauthorized(ApiResponseFactory.Error<string>(ex.PublicMessage));
         }
     }
 
@@ -82,12 +84,13 @@ public class AuthController : ControllerBase
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
-            return Unauthorized(new { message = ex.Message });
+            return Unauthorized(ApiResponseFactory.Error<string>(ex.PublicMessage));
         }
     }
 
     [HttpPost("forgot-password")]
     [AllowAnonymous]
+    [Idempotent]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequestDto request)
     {
         try
@@ -120,6 +123,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("reset-password")]
     [AllowAnonymous]
+    [Idempotent]
     public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequestDto request)
     {
         var result = await _passwordResetService.ResetAsync(request.Token, request.NewPassword, request.ConfirmNewPassword);
@@ -131,19 +135,30 @@ public class AuthController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> ValidateActivationToken([FromQuery] string token)
         => Ok(ApiResponseFactory.Success(
-            await _accountActivationService.ValidateTokenAsync(token),
+            await _accountActivationService.ValidateTokenAsync(token, HttpContext.RequestAborted),
             "Activation token validated successfully."));
 
     [HttpPost("activate")]
     [AllowAnonymous]
+    [Idempotent]
     public async Task<IActionResult> ActivateAccount([FromBody] ActivateAccountRequestDto request)
     {
         var result = await _accountActivationService.ActivateAsync(
             request.Token,
             request.NewPassword,
-            request.ConfirmNewPassword);
+            request.ConfirmNewPassword,
+            HttpContext.RequestAborted);
         var response = ApiResponseFactory.FromResult(result);
         return result.Success ? Ok(response) : BadRequest(response);
+    }
+
+    private void SetETag(string? rowVersion)
+    {
+        var etag = RowVersionToken.FormatETag(rowVersion);
+        if (etag != null)
+        {
+            Response.Headers.ETag = etag;
+        }
     }
 
     private string? ResolveWebBaseUrl()
@@ -201,7 +216,7 @@ public class AuthController : ControllerBase
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<string>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<string>(ex.PublicMessage));
         }
     }
 
@@ -230,9 +245,13 @@ public class AuthController : ControllerBase
         }
 
         var user = await _authService.GetUserByIdAsync(userId);
-        return user == null
-            ? NotFound(ApiResponseFactory.NotFound<UserResponseDto>("User not found."))
-            : Ok(ApiResponseFactory.Success(user, "User profile retrieved successfully"));
+        if (user == null)
+        {
+            return NotFound(ApiResponseFactory.NotFound<UserResponseDto>("User not found."));
+        }
+
+        SetETag(user.RowVersion);
+        return Ok(ApiResponseFactory.Success(user, "User profile retrieved successfully"));
     }
 
     [HttpPut("profile")]
@@ -245,17 +264,27 @@ public class AuthController : ControllerBase
             return Unauthorized();
         }
 
+        var ifMatch = RowVersionToken.FromIfMatch(Request.Headers.IfMatch.ToString());
+        if (ifMatch != null)
+        {
+            request.RowVersion = ifMatch;
+        }
+
         try
         {
             var user = await _authService.UpdateProfileAsync(userId, request);
-            return user == null
-                ? NotFound(ApiResponseFactory.NotFound<UserResponseDto>("User not found."))
-                : Ok(ApiResponseFactory.Success(user, "Profile updated successfully"));
+            if (user == null)
+            {
+                return NotFound(ApiResponseFactory.NotFound<UserResponseDto>("User not found."));
+            }
+
+            SetETag(user.RowVersion);
+            return Ok(ApiResponseFactory.Success(user, "Profile updated successfully"));
         }
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<UserResponseDto>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<UserResponseDto>(ex.PublicMessage));
         }
     }
 
@@ -277,7 +306,7 @@ public class AuthController : ControllerBase
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<string>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<string>(ex.PublicMessage));
         }
     }
 
@@ -295,3 +324,4 @@ public class AuthController : ControllerBase
         return Ok(sessionTime);
     }
 }
+

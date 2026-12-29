@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace __PROJECT__.Application.DTOs.Role;
 
 public class RoleListItemDto
@@ -14,8 +16,14 @@ public class RoleListItemDto
 
 public class RoleEditDto
 {
+    [Required]
+    [StringLength(100)]
     public string UserId { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(100)]
     public string? GroupId { get; set; }
+
     public bool CanAddEdit { get; set; }
     public bool CanDelete { get; set; }
     public bool CanReadOnly { get; set; }

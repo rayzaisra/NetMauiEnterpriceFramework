@@ -64,6 +64,7 @@
         {
             var result = await AuthService.UpdateProfileAsync(new UpdateProfileDto
             {
+                RowVersion = User.RowVersion,
                 FullName = _fullName,
                 Email = _email,
                 PhoneNumber = _phoneNumber,

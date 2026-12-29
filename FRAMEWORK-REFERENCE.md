@@ -544,6 +544,123 @@ remain specific and intentional.
   sanitize formula injection for Excel/TXT (`=`, `+`, `-`, `@`, tab/CR), drop
   sensitive columns (password/secret/token/configuration_json), and notify only
   after the job is completed. Do not return `ex.Message` in export errors.
+- Parameter/approval governance is four-eyes: approver/reviewer must differ
+  from `created_by` for user/group/role/menu pending and parameter/screen/import
+  staging; only superadmin group `"00"` may self-approve/self-reject and the
+  audit message records that exception.
+- Staging duplicates are guarded by the T-02 unique indexes:
+  `temp_user_app_pending.user_id`, `temp_group_app_pending.group_id`, and
+  `tb_parameter_sytem_temporary(table_name, key_hash)` (SHA-256 unique key
+  hash via `StagingKey.ComputeHash`; `key_value` is display/search text).
+  Unique violations return the same pending-conflict response, never a 500.
+- Approval/reject operations start a transaction, lock the pending row with
+  `UPDLOCK, ROWLOCK`, apply changes atomically, remove staging, commit, then
+  audit/notify. A second concurrent decision returns a clear failure, never a
+  500 or duplicate side effect.
+- SQL metadata (`query_load`, `query_process`, `query_export_txt`,
+  `query_delete`, modal detail/save queries, report `query_list`, parameter
+  `field_reff`, field-filter `l` option SQL) must pass
+  `SqlMetadataValidator`: single statement, no comments, no dangerous tokens
+  (`xp_cmdshell`, `xp_*`, `sp_*`, `OPENROWSET`, `BULK`, DDL, `DBCC`, etc.),
+  read-only fields allow only `SELECT`/`WITH`/approved `EXEC usp_*`; mutation
+  fields allow only DML/approved `EXEC usp_*`. Validate on staging/save and
+  again on approval to catch tampered pending rows.
+- `GetPendingAsync` and `GetApprovalRowsAsync` perform filtering, sorting,
+  count, and paging in SQL Server (`OFFSET/FETCH`); only the current page's
+  details are materialized. Bound search terms (max 200 chars) and use
+  parameterized queries.
+- Legacy stored procedures (D14) stay available and idempotent:
+  `usp_parameter_sytem_save` reuses pending by key hash,
+  `usp_parameter_sytem_detail_save` upserts detail rows, and
+  `usp_parameter_sytem_approval` locks the pending row, no-ops when already
+  consumed, and rejects non-admin self-approval. C# services remain the primary
+  application path.
+- Dynamic mutations (`child/save`, `process`, `delete`) and `import-excel`
+  accept optional `Idempotency-Key` and replay the stored `BaseGeneralResponse`
+  via `tb_idempotency_key` (service-level until T-15 middleware; 24h TTL, same
+  key + different hash rejected, concurrent same key serialized/wait). Mutation
+  SQL executes inside a `SqlTransaction`, rolls back on error, fails controlled
+  when affected rows == 0, and returns generic `"Action failed."` after logging
+  details (never raw `ex.Message`).
+- Dynamic import validation: max 10MB upload read into memory (never persisted),
+  `.xlsx` + ZIP magic `PK\x03\x04`, `xl/workbook.xml` present, max 100MB
+  uncompressed / 1000 entries; max 5000 rows; target table/columns must exist,
+  duplicate target column mapping rejected; broken files return `"Invalid
+  Excel file."`. Natural-key metadata (`tb_parameter_system_detail.field_key=1`)
+  enables upsert when all key columns are mapped; otherwise insert mode with
+  duplicate key failure. Immediate imports run in a transaction; approval
+  imports write staging with `key_hash = SHA256(__import__ + target + file
+  hash)` so duplicate pending is rejected by the T-02 unique index, and approval
+  uses the same upsert/insert executor.
+- Dynamic engine limits: `SearchTerm` > 200 rejected, `PageNumber` clamped
+  1..1000, `PageSize` capped 200, options capped 500, commands use
+  `Dynamic:CommandTimeoutSeconds` (default 120); `ExportTxtAsync` row cap uses
+  `Export:MaxExportRows` and fails controlled, child detail reads at most 1
+  row, TXT output keeps formula/pipe sanitization.
+- Request DTOs carry DataAnnotations (`Required`, `StringLength`/`MaxLength`,
+  `Range`, `RegularExpression`, `EmailAddress` or optional-email attribute).
+  Dictionaries/lists are also bounded in service code through `InputValidation`
+  (safe identifier `[A-Za-z0-9._-]`, reasonable text without control chars,
+  dictionary max 200 entries / key 100 / value 10000, menu map max 1000 ids).
+- `InvalidModelStateResponseFactory` returns the standard `ApiResponse`
+  envelope (`success:false`, `message:"Validation failed."`, `code:"99"`,
+  `errors:[{field,message}]`), never ProblemDetails; JSON parser details are
+  replaced with `"Invalid value."`.
+- Global request body limit is 2MB in Kestrel; multipart forms default 10MB;
+  upload/import endpoints override with `[RequestSizeLimit(10MB)]`; client-error
+  keeps its 16KB endpoint limit. Request timeout defaults to 120s and returns a
+  504 `ApiResponse` envelope (`WriteTimeoutResponse` plus middleware detection
+  for provider exceptions thrown with the timeout token canceled). Pass
+  `CancellationToken`/`HttpContext.RequestAborted` through controllers into
+  engine/query operations (`DynamicEngineService`/`ParameterEngineService`).
+- Never return raw `ex.Message` to clients. Controllers/services catch and log
+  detail once through `IErrorLogService` then return generic messages;
+  `AuthenticationException.PublicMessage` is reserved for intentionally
+  user-safe auth/password policy messages; `DbUpdateConcurrencyException` maps
+  to a 409 user-friendly envelope. `EmailProviderService.TestAsync` stores and
+  returns a generic test-failure message while logging the provider exception.
+- `ClientErrorController` redacts password/token/secret/authorization/api-key/
+  connection-string/configuration JSON values (including quoted/escaped nested
+  JSON) and derives the actor only from verified claims, never `request.UserId`.
+- `Idempotency-Key` is supported centrally through the opt-in
+  `[Idempotent]` resource filter (`IdempotencyFilter`, registered scoped in
+  `Program.cs`) backed by `tb_idempotency_key`: scope `(user_id, method, path,
+  key)`, SHA-256 request fingerprint over method/path/query/body, 24h TTL,
+  replay of stored status/body for same key+hash, 409 for different hash or
+  in-flight, and 400 for invalid key (max 128, no control chars). Missing
+  header keeps normal non-idempotent behavior; GET is never wrapped.
+  Anonymous endpoints scope by `anon:` + SHA-256(IP + User-Agent), never raw
+  IP. Responses are stored only when JSON, status `< 500`, and body ≤ 64KB;
+  exceptions/5xx/oversized responses release the reservation. Because it is an
+  MVC resource filter it runs after authorization/`RequireMenuAccess`, so a
+  revoked permission cannot be bypassed by replay.
+- Apply `[Idempotent]` to risky mutations: maintenance create/update/delete
+  (user/group/role/menu/screen-menu/email-provider), approval decisions,
+  parameter save/delete/approve/reject, and forgot-password/reset-password/
+  activation. Dynamic mutations/import and export queue keep their existing
+  service-level idempotency (semantic/file hashes) using the same table; do not
+  double-wrap them. Login/refresh (token responses), profile (PII), and
+  naturally idempotent endpoints are not wrapped. `ExportJobCleanupService`
+  deletes expired idempotency keys on startup and every 15 minutes. Clients
+  must not auto-retry POST/PUT/DELETE without an `Idempotency-Key`; current
+  `ApiService`/`AuthenticatingHttpHandler` do not implement transient retries.
+- Optimistic concurrency uses the T-02 `row_version` columns (`um_user_app`,
+  `um_user_app_flag`, `um_menu`, `tb_screen_menu`, `tb_parameter_system_detail`,
+  `tb_parameter_sytem_temporary`, `rf_default_value`): expose `rowVersion`
+  (base64 token) in DTOs and ETag on detail GETs; updates require matching
+  `rowVersion` in the body or `If-Match` header. Missing/invalid/stale versions
+  and `DbUpdateConcurrencyException`/`ConcurrencyConflictException` return a
+  409 `ApiResponse` envelope with
+  `"Data has been modified by another user. Please refresh and try again."`.
+  Profile/user/menu/screen update endpoints check the expected version;
+  menu/screen/parameter pending staging stores `__expected_row_version` in
+  `tb_parameter_sytem_temporary_detail` and approval re-checks target version
+  (parameter update/delete uses conditional `WHERE row_version = @expected`).
+  Menu mapping (`um_group_menu` has no rowversion) uses a deterministic
+  `MenuMapVersion` hash exposed as ETag/`rowVersion` and a transaction with
+  `UPDLOCK` on the group row; stale or parallel saves return 409. Shared forms
+  (profile/user/menu/parameter/menu-map) must send the fetched version; never
+  silently ignore a stale form.
 - Do not accidentally expose dropdowns or lookups that contain admin data.
 - Preserve the existing response envelope (`ApiResponse<T>` /
   `BaseGeneralResponse` / `GeneralListResponseDto<T>`).

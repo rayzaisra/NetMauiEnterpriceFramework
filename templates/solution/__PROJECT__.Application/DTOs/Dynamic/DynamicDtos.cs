@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace __PROJECT__.Application.DTOs.Dynamic;
 
 public class DynamicFieldDto
@@ -38,7 +40,11 @@ public class DynamicChildDto
 
 public class DynamicMutationRequestDto
 {
+    [StringLength(1000)]
     public string? Key { get; set; }
+
+    [Required]
+    [MaxLength(200)]
     public Dictionary<string, string?> Values { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -57,11 +63,24 @@ public class DynamicReportDto
 
 public class DynamicLoadRequestDto
 {
+    [Range(1, 1_000_000)]
     public int PageNumber { get; set; } = 1;
+
+    [Range(1, 1_000)]
     public int PageSize { get; set; } = 10;
+
+    [StringLength(200)]
     public string? SearchTerm { get; set; }
+
+    [StringLength(100)]
     public string? SortColumn { get; set; }
+
+    [RegularExpression("(?i)^(asc|desc)?$")]
+    [StringLength(10)]
     public string? SortDirection { get; set; } = "asc";
+
+    [Required]
+    [MaxLength(200)]
     public Dictionary<string, string?> Filters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 

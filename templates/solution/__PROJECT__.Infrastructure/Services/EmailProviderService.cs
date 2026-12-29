@@ -53,6 +53,11 @@ public class EmailProviderService : IEmailProviderService
             return Fail("From email is required.");
         }
 
+        if (!InputValidation.IsValidEmail(request.FromEmail))
+        {
+            return Fail("From email format is invalid.");
+        }
+
         var entity = request.Id == 0
             ? new rf_email_provider()
             : await _unitOfWork.EmailProviders.GetByIdAsync(request.Id);
@@ -220,6 +225,11 @@ public class EmailProviderService : IEmailProviderService
             return Fail("A test recipient is required.");
         }
 
+        if (!InputValidation.IsValidEmail(target))
+        {
+            return Fail("A valid test recipient email is required.");
+        }
+
         try
         {
             var testMessage = new tb_email_outbox
@@ -252,12 +262,12 @@ public class EmailProviderService : IEmailProviderService
         catch (Exception ex)
         {
             await _errorLog.LogAsync("EmailProvider", "ERROR", ex);
-            var error = string.IsNullOrWhiteSpace(ex.InnerException?.Message) ? ex.Message : ex.InnerException.Message;
+            const string genericError = "Test email could not be sent. Check provider configuration.";
             entity.last_tested_at = DateTime.Now;
             entity.last_test_status = "Failed";
-            entity.last_test_message = error.Length > 2000 ? error[..2000] : error;
+            entity.last_test_message = genericError;
             await _unitOfWork.SaveChangesAsync();
-            return Fail($"Test failed: {error}");
+            return Fail(genericError);
         }
     }
 

@@ -46,6 +46,13 @@ rf_email_template           email template parameter (main DB)
 tb_email_outbox             outbound email queue (main DB)
 tb_export_job               export job ownership/status/expiry (main DB)
 tb_idempotency_key          idempotency replay/response store (main DB)
+row_version (rowversion)    concurrency token on um_user_app, um_user_app_flag,
+                            um_menu, tb_screen_menu, tb_parameter_system_detail,
+                            tb_parameter_sytem_temporary, rf_default_value
+tb_parameter_sytem_temporary pending approval header (key_value, key_hash unique per table)
+tb_parameter_sytem_temporary_detail pending approval details
+temp_user_app_pending       pending user approval (unique user_id)
+temp_group_app_pending      pending group approval (unique group_id)
 tb_password_reset_token     password reset
 rf_*                        reference data
 proc_seq                    sequence helper

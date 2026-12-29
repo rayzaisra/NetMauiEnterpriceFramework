@@ -459,6 +459,11 @@ public class AuthService : IAuthService
             throw new AuthenticationException("User not found.");
         }
 
+        if (!RowVersionToken.Matches(user.row_version, request.RowVersion))
+        {
+            throw new ConcurrencyConflictException();
+        }
+
         user.full_name = request.FullName;
         user.email = request.Email;
         user.phone_number = request.PhoneNumber;
@@ -586,6 +591,7 @@ public class AuthService : IAuthService
 
         return new UserResponseDto
         {
+            RowVersion = RowVersionToken.ToToken(user.row_version),
             UserId = user.user_id,
             UserName = user.user_id,
             FullName = user.full_name,

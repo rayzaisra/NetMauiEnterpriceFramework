@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using __PROJECT__.Api.Authorization;
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
@@ -38,16 +39,19 @@ public class UserGroupController : ControllerBase
 
     [HttpPost]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-ROLE-LST")]
+    [Idempotent]
     public async Task<IActionResult> Create([FromBody] RoleEditDto dto)
         => ToActionResult(await _roleService.CreateAsync(dto));
 
     [HttpPut("{userId}")]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-ROLE-LST")]
+    [Idempotent]
     public async Task<IActionResult> Update(string userId, [FromBody] RoleEditDto dto)
         => ToActionResult(await _roleService.UpdateAsync(userId, dto));
 
     [HttpDelete("{userId}")]
     [RequireMenuAccess(PermissionAction.Delete, "MNT-ROLE-LST")]
+    [Idempotent]
     public async Task<IActionResult> Delete(string userId)
         => ToActionResult(await _roleService.DeleteAsync(userId));
 

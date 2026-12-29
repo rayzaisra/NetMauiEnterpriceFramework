@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -108,18 +109,39 @@ public class ParameterListResponseDto : PaginatedResponse<Dictionary<string, str
 
 public class ParameterSaveRequestDto
 {
+    [StringLength(128)]
+    public string? RowVersion { get; set; }
+
+    [Required]
+    [StringLength(100)]
     public string TableName { get; set; } = string.Empty;
+
+    [StringLength(1000)]
     public string? Key { get; set; }
+
+    [Required]
     public Dictionary<string, string> Values { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public class ParameterPendingRequestDto
 {
+    [StringLength(100)]
     public string? TableName { get; set; }
+
+    [Range(1, 1_000_000)]
     public int PageNumber { get; set; } = 1;
+
+    [Range(1, 1_000)]
     public int PageSize { get; set; } = 10;
+
+    [StringLength(200)]
     public string? SearchTerm { get; set; }
+
+    [StringLength(100)]
     public string? SortColumn { get; set; }
+
+    [RegularExpression("(?i)^(asc|desc)?$")]
+    [StringLength(10)]
     public string? SortDirection { get; set; } = "asc";
 }
 
@@ -144,6 +166,10 @@ public class ParameterApprovalRowDto
 
 public class ParameterKeyRequestDto
 {
+    [Required]
+    [StringLength(100)]
     public string TableName { get; set; } = string.Empty;
+
+    [StringLength(1000)]
     public string? Key { get; set; }
 }

@@ -1,10 +1,14 @@
+using Microsoft.EntityFrameworkCore;
+
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.User;
+using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
 using __PROJECT__.Domain.Entities;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Data;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -52,6 +56,7 @@ public class UserManagementService : IUserManagementService
 
         return new UserEditDto
         {
+            RowVersion = RowVersionToken.ToToken(user.row_version),
             UserId = user.user_id,
             FullName = user.full_name,
             Email = user.email,
@@ -65,10 +70,21 @@ public class UserManagementService : IUserManagementService
     {
         try
         {
-            dto.UserId = dto.UserId.Trim();
-            if (string.IsNullOrWhiteSpace(dto.UserId))
+            dto.UserId = (dto.UserId ?? string.Empty).Trim();
+            if (!InputValidation.IsValidIdentifier(dto.UserId, 100))
             {
-                return Fail("User ID is required.");
+                return Fail("User ID is required and may contain only letters, numbers, dot, underscore, and hyphen.");
+            }
+
+            if (!InputValidation.IsValidEmail(dto.Email))
+            {
+                return Fail("Email format is invalid.");
+            }
+
+            if (!InputValidation.IsReasonableText(dto.FullName, 100)
+                || !InputValidation.IsReasonableText(dto.PhoneNumber, 20))
+            {
+                return Fail("User profile data is invalid or too long.");
             }
 
             if (!string.IsNullOrWhiteSpace(dto.Password))
@@ -111,10 +127,14 @@ public class UserManagementService : IUserManagementService
             await _unitOfWork.SaveChangesAsync();
             return Success("User creation request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("User already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process user request.");
         }
     }
 
@@ -126,6 +146,19 @@ public class UserManagementService : IUserManagementService
             if (user == null)
             {
                 return Fail("User not found.");
+            }
+
+            if (!RowVersionToken.Matches(user.row_version, dto.RowVersion))
+            {
+                throw new ConcurrencyConflictException();
+            }
+
+            if (!InputValidation.IsValidIdentifier(userId, 100)
+                || !InputValidation.IsValidEmail(dto.Email)
+                || !InputValidation.IsReasonableText(dto.FullName, 100)
+                || !InputValidation.IsReasonableText(dto.PhoneNumber, 20))
+            {
+                return Fail("User profile data is invalid or too long.");
             }
 
             if (await _unitOfWork.TempUserAppPending.ExistsAsync(userId))
@@ -163,10 +196,22 @@ public class UserManagementService : IUserManagementService
             await _unitOfWork.SaveChangesAsync();
             return Success("User update request sent for approval.");
         }
+        catch (ConcurrencyConflictException)
+        {
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("User already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process user request.");
         }
     }
 
@@ -207,10 +252,14 @@ public class UserManagementService : IUserManagementService
             await _unitOfWork.SaveChangesAsync();
             return Success("User deletion request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("User already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process user request.");
         }
     }
 

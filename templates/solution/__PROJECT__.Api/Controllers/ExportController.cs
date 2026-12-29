@@ -125,7 +125,7 @@ public class ExportController : ControllerBase
             return UnauthorizedEnvelope();
         }
 
-        var status = await _exportJobs.GetStatusAsync(jobId, userId);
+        var status = await _exportJobs.GetStatusAsync(jobId, userId, HttpContext.RequestAborted);
         return status == null
             ? NotFound(ApiResponseFactory.NotFound<ExportStatusDto>("Export job not found."))
             : Ok(ApiResponseFactory.Success(status, status.Message));
@@ -140,7 +140,7 @@ public class ExportController : ControllerBase
             return UnauthorizedEnvelope();
         }
 
-        var fileName = await _exportJobs.GetDownloadableFileNameAsync(jobId, userId);
+        var fileName = await _exportJobs.GetDownloadableFileNameAsync(jobId, userId, HttpContext.RequestAborted);
         return fileName == null
             ? NotFound(ApiResponseFactory.NotFound<string>("Export file not found or expired."))
             : BuildFileResult(fileName);
@@ -241,7 +241,7 @@ public class ExportController : ControllerBase
             return UnauthorizedEnvelope();
         }
 
-        var allowedFileName = await _exportJobs.GetDownloadableFileNameByFileNameAsync(fileName, userId);
+        var allowedFileName = await _exportJobs.GetDownloadableFileNameByFileNameAsync(fileName, userId, HttpContext.RequestAborted);
         return allowedFileName == null
             ? NotFound(ApiResponseFactory.NotFound<string>("Export file not found or expired."))
             : BuildFileResult(allowedFileName);
@@ -276,7 +276,7 @@ public class ExportController : ControllerBase
             IdempotencyKey = idempotencyKey,
         };
 
-        var result = await _exportJobs.EnqueueAsync(request, enqueue);
+        var result = await _exportJobs.EnqueueAsync(request, enqueue, HttpContext.RequestAborted);
         return new ContentResult
         {
             StatusCode = result.StatusCode,
@@ -322,23 +322,9 @@ public class ExportController : ControllerBase
     private (string? Key, string? Error) ReadIdempotencyKey()
     {
         var raw = Request.Headers[IdempotencyHeader].ToString();
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return (null, null);
-        }
-
-        var key = raw.Trim();
-        if (key.Length > 128)
-        {
-            return (null, "Idempotency-Key must be 128 characters or fewer.");
-        }
-
-        if (key.Any(char.IsControl))
-        {
-            return (null, "Idempotency-Key contains invalid characters.");
-        }
-
-        return (key, null);
+        return IdempotencyFingerprint.TryNormalizeKey(raw, out var key, out var error)
+            ? (key, null)
+            : (null, error);
     }
 
     private static string ComputeRequestHash(object payload)

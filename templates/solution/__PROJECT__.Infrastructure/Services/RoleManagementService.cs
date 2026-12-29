@@ -4,6 +4,7 @@ using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
 using __PROJECT__.Domain.Entities;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Data;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -82,10 +83,14 @@ public class RoleManagementService : IRoleManagementService
             await _staging.StageAsync("um_user_group", Const.ApprovalType.ADD, BuildPayload(dto));
             return Success("Role creation request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Role already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process role request.");
         }
     }
 
@@ -114,10 +119,14 @@ public class RoleManagementService : IRoleManagementService
             await _staging.StageAsync("um_user_group", Const.ApprovalType.MODIFIED, BuildPayload(dto));
             return Success("Role update request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Role already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process role request.");
         }
     }
 
@@ -143,10 +152,14 @@ public class RoleManagementService : IRoleManagementService
             });
             return Success("Role deletion request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Role already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process role request.");
         }
     }
 

@@ -1,6 +1,11 @@
 USE [__DB_NAME__];
 GO
 
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
+
 CREATE OR ALTER PROCEDURE dbo.usp_parameter_sytem_save
     @tableName nvarchar(100),
     @createdBy nvarchar(100),
@@ -20,12 +25,39 @@ BEGIN
     IF @type NOT IN (N'A', N'M', N'D')
         THROW 51001, N'Invalid approval type.', 1;
 
-    DECLARE @id uniqueidentifier = NEWID();
+    DECLARE @keyValue nvarchar(450), @keyHash nvarchar(64), @existingId uniqueidentifier;
+    SELECT TOP (1) @keyValue = LEFT(value, 450)
+    FROM OPENJSON(@detailsJson)
+    WITH (
+        column_name nvarchar(100) '$.column_name',
+        value nvarchar(max) '$.value'
+    )
+    WHERE column_name = N'__key';
+
+    IF @keyValue IS NOT NULL
+        SET @keyHash = LOWER(CONVERT(varchar(64), HASHBYTES('SHA2_256', CONVERT(varbinary(max), CONCAT(@tableName, NCHAR(31), @keyValue))), 2));
 
     BEGIN TRANSACTION;
 
-    INSERT INTO dbo.tb_parameter_sytem_temporary (id, table_name, type, created_date, created_by)
-    VALUES (@id, @tableName, @type, GETDATE(), @createdBy);
+    IF @keyHash IS NOT NULL
+    BEGIN
+        SELECT TOP (1) @existingId = id
+        FROM dbo.tb_parameter_sytem_temporary WITH (UPDLOCK, HOLDLOCK)
+        WHERE table_name = @tableName AND key_hash = @keyHash;
+
+        IF @existingId IS NOT NULL
+        BEGIN
+            COMMIT TRANSACTION;
+            SELECT @existingId AS TemporaryId;
+            RETURN;
+        END;
+    END;
+
+    DECLARE @id uniqueidentifier = NEWID();
+
+    INSERT INTO dbo.tb_parameter_sytem_temporary
+        (id, table_name, type, created_date, created_by, key_value, key_hash)
+    VALUES (@id, @tableName, @type, GETDATE(), @createdBy, @keyValue, @keyHash);
 
     INSERT INTO dbo.tb_parameter_sytem_temporary_detail
         (tb_parameter_sytem_temporary_id, column_name, value, value_before)

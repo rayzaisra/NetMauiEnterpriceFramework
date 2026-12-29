@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Screen;
 using __PROJECT__.Application.Interfaces.Queries;
@@ -79,6 +80,7 @@ public class ScreenMenuQueryService : IScreenMenuQueryService
 
         return new ScreenMenuEditDto
         {
+            RowVersion = RowVersionToken.ToToken(screen.row_version),
             Id = screen.id,
             Description = screen.description,
             HasButtonLoad = screen.has_button_load == true,

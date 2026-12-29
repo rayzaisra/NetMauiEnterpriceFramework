@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using __PROJECT__.Api.Authorization;
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
@@ -38,16 +39,19 @@ public class GroupController : ControllerBase
 
     [HttpPost]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-GRP-LST")]
+    [Idempotent]
     public async Task<IActionResult> Create([FromBody] GroupEditDto dto)
         => ToActionResult(await _groupService.CreateAsync(dto));
 
     [HttpPut("{groupId}")]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-GRP-LST")]
+    [Idempotent]
     public async Task<IActionResult> Update(string groupId, [FromBody] GroupEditDto dto)
         => ToActionResult(await _groupService.UpdateAsync(groupId, dto));
 
     [HttpDelete("{groupId}")]
     [RequireMenuAccess(PermissionAction.Delete, "MNT-GRP-LST")]
+    [Idempotent]
     public async Task<IActionResult> Delete(string groupId)
         => ToActionResult(await _groupService.DeleteAsync(groupId));
 

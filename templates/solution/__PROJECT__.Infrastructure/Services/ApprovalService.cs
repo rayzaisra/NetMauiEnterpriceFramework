@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Approval;
 using __PROJECT__.Application.DTOs.General;
+using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
 using __PROJECT__.Domain.Entities;
@@ -20,6 +22,7 @@ public class ApprovalService : IApprovalService
     private readonly IErrorLogService _errorLog;
     private readonly IPasswordHistoryService _passwordHistoryService;
     private readonly IAccountActivationService _accountActivationService;
+    private readonly IPermissionService _permissions;
 
     public ApprovalService(
         IUnitOfWork unitOfWork,
@@ -29,7 +32,8 @@ public class ApprovalService : IApprovalService
         INotificationService notificationService,
         IErrorLogService errorLog,
         IPasswordHistoryService passwordHistoryService,
-        IAccountActivationService accountActivationService)
+        IAccountActivationService accountActivationService,
+        IPermissionService permissions)
     {
         _unitOfWork = unitOfWork;
         _queryService = queryService;
@@ -39,6 +43,7 @@ public class ApprovalService : IApprovalService
         _errorLog = errorLog;
         _passwordHistoryService = passwordHistoryService;
         _accountActivationService = accountActivationService;
+        _permissions = permissions;
     }
 
     private string Actor => _currentUser.UserId ?? "system";
@@ -46,20 +51,50 @@ public class ApprovalService : IApprovalService
     private Task LogErrorAsync(Exception exception)
         => _errorLog.LogAsync("Approval", "ERROR", exception);
 
+    private static bool IsSameActor(string? actor, string? createdBy)
+        => !string.IsNullOrWhiteSpace(actor)
+           && !string.IsNullOrWhiteSpace(createdBy)
+           && string.Equals(actor, createdBy, StringComparison.OrdinalIgnoreCase);
+
+    private async Task<BaseGeneralResponse?> ValidateFourEyesAsync(string? createdBy)
+    {
+        if (!IsSameActor(Actor, createdBy))
+        {
+            return null;
+        }
+
+        if (await _permissions.IsSuperAdminAsync(_currentUser.UserId))
+        {
+            return null;
+        }
+
+        return Fail("Approver must be different from the requester.");
+    }
+
+    private static string SelfAuditSuffix(bool selfAction)
+        => selfAction ? " Self-approved/rejected by superadmin." : string.Empty;
+
     public Task<GeneralListResponseDto<UserApprovalListItemDto>> GetPendingUsersAsync(DataTableRequestDto request)
         => _queryService.GetPendingUsersAsync(request);
 
     public async Task<BaseGeneralResponse> ApproveUserAsync(long id)
     {
-        var pending = await _unitOfWork.TempUserAppPending.GetByIdAsync(id);
-        if (pending == null)
-        {
-            return Fail("Pending request not found.");
-        }
-
         await using var transaction = await _unitOfWork.BeginTransactionAsync();
         try
         {
+            var pending = await _unitOfWork.TempUserAppPending.GetByIdForUpdateAsync(id);
+            if (pending == null)
+            {
+                return Fail("Pending request not found.");
+            }
+
+            var fourEyes = await ValidateFourEyesAsync(pending.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, pending.created_by);
             var user = await _unitOfWork.UmUserApp.GetByIdAsync(pending.user_id);
             var now = DateTime.Now;
 
@@ -174,31 +209,75 @@ public class ApprovalService : IApprovalService
             _unitOfWork.TempUserAppPending.Remove(pending);
             await _unitOfWork.SaveChangesAsync();
             await transaction.CommitAsync();
-            await AuditAsync("UserApproval", "APPROVE", $"User {pending.user_id} approved ({TypeLabel(pending.approval_type_id)}).");
+            await AuditAsync(
+                "UserApproval",
+                "APPROVE",
+                $"User {pending.user_id} approved ({TypeLabel(pending.approval_type_id)}).{SelfAuditSuffix(selfAction)}");
             await NotifyAsync(pending.created_by, $"User {pending.user_id} approved.");
             return Success("User approval applied.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
             await transaction.RollbackAsync();
-            return Fail(ex.Message);
+            return Fail("Unable to approve request.");
         }
     }
 
     public async Task<BaseGeneralResponse> RejectUserAsync(long id)
     {
-        var pending = await _unitOfWork.TempUserAppPending.GetByIdAsync(id);
-        if (pending == null)
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
+        try
         {
-            return Fail("Pending request not found.");
-        }
+            var pending = await _unitOfWork.TempUserAppPending.GetByIdForUpdateAsync(id);
+            if (pending == null)
+            {
+                return Fail("Pending request not found.");
+            }
 
-        _unitOfWork.TempUserAppPending.Remove(pending);
-        await _unitOfWork.SaveChangesAsync();
-        await AuditAsync("UserApproval", "REJECT", $"User {pending.user_id} rejected ({TypeLabel(pending.approval_type_id)}).");
-        await NotifyAsync(pending.created_by, $"User {pending.user_id} rejected.");
-        return Success("User request rejected.");
+            var fourEyes = await ValidateFourEyesAsync(pending.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, pending.created_by);
+            _unitOfWork.TempUserAppPending.Remove(pending);
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+            await AuditAsync(
+                "UserApproval",
+                "REJECT",
+                $"User {pending.user_id} rejected ({TypeLabel(pending.approval_type_id)}).{SelfAuditSuffix(selfAction)}");
+            await NotifyAsync(pending.created_by, $"User {pending.user_id} rejected.");
+            return Success("User request rejected.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await LogErrorAsync(ex);
+            await transaction.RollbackAsync();
+            return Fail("Unable to reject user request.");
+        }
     }
 
     public Task<GeneralListResponseDto<GroupApprovalListItemDto>> GetPendingGroupsAsync(DataTableRequestDto request)
@@ -206,15 +285,22 @@ public class ApprovalService : IApprovalService
 
     public async Task<BaseGeneralResponse> ApproveGroupAsync(long id)
     {
-        var pending = await _unitOfWork.TempGroupAppPending.GetByIdAsync(id);
-        if (pending == null)
-        {
-            return Fail("Pending request not found.");
-        }
-
         await using var transaction = await _unitOfWork.BeginTransactionAsync();
         try
         {
+            var pending = await _unitOfWork.TempGroupAppPending.GetByIdForUpdateAsync(id);
+            if (pending == null)
+            {
+                return Fail("Pending request not found.");
+            }
+
+            var fourEyes = await ValidateFourEyesAsync(pending.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, pending.created_by);
             var group = await _unitOfWork.UmGroupApp.GetByIdAsync(pending.group_id);
             var now = DateTime.Now;
 
@@ -293,31 +379,75 @@ public class ApprovalService : IApprovalService
             _unitOfWork.TempGroupAppPending.Remove(pending);
             await _unitOfWork.SaveChangesAsync();
             await transaction.CommitAsync();
-            await AuditAsync("GroupApproval", "APPROVE", $"Group {pending.group_id} approved ({TypeLabel(pending.approval_type_id)}).");
+            await AuditAsync(
+                "GroupApproval",
+                "APPROVE",
+                $"Group {pending.group_id} approved ({TypeLabel(pending.approval_type_id)}).{SelfAuditSuffix(selfAction)}");
             await NotifyAsync(pending.created_by, $"Group {pending.group_id} approved.");
             return Success("Group approval applied.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
             await transaction.RollbackAsync();
-            return Fail(ex.Message);
+            return Fail("Unable to approve request.");
         }
     }
 
     public async Task<BaseGeneralResponse> RejectGroupAsync(long id)
     {
-        var pending = await _unitOfWork.TempGroupAppPending.GetByIdAsync(id);
-        if (pending == null)
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
+        try
         {
-            return Fail("Pending request not found.");
-        }
+            var pending = await _unitOfWork.TempGroupAppPending.GetByIdForUpdateAsync(id);
+            if (pending == null)
+            {
+                return Fail("Pending request not found.");
+            }
 
-        _unitOfWork.TempGroupAppPending.Remove(pending);
-        await _unitOfWork.SaveChangesAsync();
-        await AuditAsync("GroupApproval", "REJECT", $"Group {pending.group_id} rejected ({TypeLabel(pending.approval_type_id)}).");
-        await NotifyAsync(pending.created_by, $"Group {pending.group_id} rejected.");
-        return Success("Group request rejected.");
+            var fourEyes = await ValidateFourEyesAsync(pending.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, pending.created_by);
+            _unitOfWork.TempGroupAppPending.Remove(pending);
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+            await AuditAsync(
+                "GroupApproval",
+                "REJECT",
+                $"Group {pending.group_id} rejected ({TypeLabel(pending.approval_type_id)}).{SelfAuditSuffix(selfAction)}");
+            await NotifyAsync(pending.created_by, $"Group {pending.group_id} rejected.");
+            return Success("Group request rejected.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await LogErrorAsync(ex);
+            await transaction.RollbackAsync();
+            return Fail("Unable to reject group request.");
+        }
     }
 
     public Task<GeneralListResponseDto<RoleApprovalListItemDto>> GetPendingRolesAsync(DataTableRequestDto request)
@@ -325,34 +455,41 @@ public class ApprovalService : IApprovalService
 
     public async Task<BaseGeneralResponse> ApproveRoleAsync(Guid id)
     {
-        var temporary = await _unitOfWork.ParameterStaging.GetByIdAsync(id);
-        if (temporary == null || temporary.table_name != "um_user_group")
-        {
-            return Fail("Pending request not found.");
-        }
-
-        var values = await LoadDetailsAsync(id);
-        var userId = Get(values, "user_id");
-        var groupId = Get(values, "group_id");
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return Fail("User payload is missing.");
-        }
-
-        if (string.IsNullOrWhiteSpace(groupId)
-            || !await _unitOfWork.UmGroupApp.ExistsActiveAsync(groupId))
-        {
-            return Fail("Group not found.");
-        }
-
-        if (!await _unitOfWork.UmUserApp.ExistsActiveAsync(userId))
-        {
-            return Fail("User not found.");
-        }
-
         await using var transaction = await _unitOfWork.BeginTransactionAsync();
         try
         {
+            var temporary = await _unitOfWork.ParameterStaging.GetByIdForUpdateAsync(id);
+            if (temporary == null || temporary.table_name != "um_user_group")
+            {
+                return Fail("Pending request not found.");
+            }
+
+            var fourEyes = await ValidateFourEyesAsync(temporary.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, temporary.created_by);
+            var values = await LoadDetailsAsync(id);
+            var userId = Get(values, "user_id");
+            var groupId = Get(values, "group_id");
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return Fail("User payload is missing.");
+            }
+
+            if (string.IsNullOrWhiteSpace(groupId)
+                || !await _unitOfWork.UmGroupApp.ExistsActiveAsync(groupId))
+            {
+                return Fail("Group not found.");
+            }
+
+            if (!await _unitOfWork.UmUserApp.ExistsActiveAsync(userId))
+            {
+                return Fail("User not found.");
+            }
+
             var role = await _unitOfWork.UmUserGroup.GetByIdAsync(userId);
             var now = DateTime.Now;
 
@@ -416,15 +553,28 @@ public class ApprovalService : IApprovalService
             await RemoveTemporaryAsync(temporary);
             await _unitOfWork.SaveChangesAsync();
             await transaction.CommitAsync();
-            await AuditAsync("RoleApproval", "APPROVE", $"Role {userId} approved ({TypeLabel(temporary.type)}).");
+            await AuditAsync(
+                "RoleApproval",
+                "APPROVE",
+                $"Role {userId} approved ({TypeLabel(temporary.type)}).{SelfAuditSuffix(selfAction)}");
             await NotifyAsync(temporary.created_by, $"Role {userId} approved.");
             return Success("Role approval applied.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
             await transaction.RollbackAsync();
-            return Fail(ex.Message);
+            return Fail("Unable to approve request.");
         }
     }
 
@@ -438,26 +588,40 @@ public class ApprovalService : IApprovalService
 
     public async Task<BaseGeneralResponse> ApproveMenuAsync(Guid id)
     {
-        var temporary = await _unitOfWork.ParameterStaging.GetByIdAsync(id);
-        if (temporary == null || temporary.table_name != "um_menu")
-        {
-            return Fail("Pending request not found.");
-        }
-
-        var values = await LoadDetailsAsync(id);
-        var menuUnique = Get(values, "menu_unique");
-        if (string.IsNullOrWhiteSpace(menuUnique))
-        {
-            return Fail("Menu unique is required.");
-        }
-
         await using var transaction = await _unitOfWork.BeginTransactionAsync();
         try
         {
+            var temporary = await _unitOfWork.ParameterStaging.GetByIdForUpdateAsync(id);
+            if (temporary == null || temporary.table_name != "um_menu")
+            {
+                return Fail("Pending request not found.");
+            }
+
+            var fourEyes = await ValidateFourEyesAsync(temporary.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, temporary.created_by);
+            var values = await LoadDetailsAsync(id);
+            var menuUnique = Get(values, "menu_unique");
+            if (string.IsNullOrWhiteSpace(menuUnique))
+            {
+                return Fail("Menu unique is required.");
+            }
+
             var menuId = ParseLong(Get(values, "id"));
             var menu = menuId > 0
                 ? await _unitOfWork.Menus.GetByIdAsync(menuId)
                 : await _unitOfWork.Menus.GetByUniqueAsync(menuUnique);
+            var expectedVersion = Get(values, "__expected_row_version");
+            if (!string.IsNullOrWhiteSpace(expectedVersion)
+                && (menu == null || !RowVersionToken.Matches(menu.row_version, expectedVersion)))
+            {
+                throw new ConcurrencyConflictException();
+            }
+
             var now = DateTime.Now;
 
             if (temporary.type == Const.ApprovalType.DELETE)
@@ -569,15 +733,28 @@ public class ApprovalService : IApprovalService
             await RemoveTemporaryAsync(temporary);
             await _unitOfWork.SaveChangesAsync();
             await transaction.CommitAsync();
-            await AuditAsync("MenuApproval", "APPROVE", $"Menu {menuUnique} approved ({TypeLabel(temporary.type)}).");
+            await AuditAsync(
+                "MenuApproval",
+                "APPROVE",
+                $"Menu {menuUnique} approved ({TypeLabel(temporary.type)}).{SelfAuditSuffix(selfAction)}");
             await NotifyAsync(temporary.created_by, $"Menu {menuUnique} approved.");
             return Success("Menu approval applied.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
             await transaction.RollbackAsync();
-            return Fail(ex.Message);
+            return Fail("Unable to approve request.");
         }
     }
 
@@ -588,22 +765,53 @@ public class ApprovalService : IApprovalService
 
     private async Task<BaseGeneralResponse> RejectTemporaryAsync(Guid id, string tableName, string auditEntity)
     {
-        var temporary = await _unitOfWork.ParameterStaging.GetByIdAsync(id);
-        if (temporary == null || temporary.table_name != tableName)
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
+        try
         {
-            return Fail("Pending request not found.");
+            var temporary = await _unitOfWork.ParameterStaging.GetByIdForUpdateAsync(id);
+            if (temporary == null || temporary.table_name != tableName)
+            {
+                return Fail("Pending request not found.");
+            }
+
+            var fourEyes = await ValidateFourEyesAsync(temporary.created_by);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = IsSameActor(Actor, temporary.created_by);
+            var details = await _unitOfWork.ParameterStaging.GetDetailsAsync(id);
+            var key = details
+                .FirstOrDefault(e => e.column_name == "user_id" || e.column_name == "menu_unique")
+                ?.value;
+
+            await RemoveTemporaryAsync(temporary);
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+            await AuditAsync(
+                auditEntity,
+                "REJECT",
+                $"{tableName} {key} rejected ({TypeLabel(temporary.type)}).{SelfAuditSuffix(selfAction)}");
+            await NotifyAsync(temporary.created_by, $"{tableName} {key} rejected.");
+            return Success("Request rejected.");
         }
-
-        var details = await _unitOfWork.ParameterStaging.GetDetailsAsync(id);
-        var key = details
-            .FirstOrDefault(e => e.column_name == "user_id" || e.column_name == "menu_unique")
-            ?.value;
-
-        await RemoveTemporaryAsync(temporary);
-        await _unitOfWork.SaveChangesAsync();
-        await AuditAsync(auditEntity, "REJECT", $"{tableName} {key} rejected ({TypeLabel(temporary.type)}).");
-        await NotifyAsync(temporary.created_by, $"{tableName} {key} rejected.");
-        return Success("Request rejected.");
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await LogErrorAsync(ex);
+            await transaction.RollbackAsync();
+            return Fail("Unable to reject request.");
+        }
     }
 
     private async Task EnsureUserRoleAsync(temp_user_app_pending pending, DateTime now, bool resetPermissions)

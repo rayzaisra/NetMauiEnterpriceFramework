@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using __PROJECT__.Api.Authorization;
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
@@ -63,23 +64,43 @@ public class MenuController : ControllerBase
     public async Task<IActionResult> GetDetail(long id)
     {
         var menu = await _menuManagementService.GetByIdAsync(id);
-        return menu == null
-            ? NotFound(ApiResponseFactory.NotFound<MenuEditDto>("Menu not found."))
-            : Ok(ApiResponseFactory.Success(menu, "Menu retrieved successfully"));
+        if (menu == null)
+        {
+            return NotFound(ApiResponseFactory.NotFound<MenuEditDto>("Menu not found."));
+        }
+
+        var etag = RowVersionToken.FormatETag(menu.RowVersion);
+        if (etag != null)
+        {
+            Response.Headers.ETag = etag;
+        }
+
+        return Ok(ApiResponseFactory.Success(menu, "Menu retrieved successfully"));
     }
 
     [HttpPost]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-MENU-LST")]
+    [Idempotent]
     public async Task<IActionResult> Create([FromBody] MenuEditDto dto)
         => ToActionResult(await _menuManagementService.CreateAsync(dto));
 
     [HttpPut("{id:long}")]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-MENU-LST")]
+    [Idempotent]
     public async Task<IActionResult> Update(long id, [FromBody] MenuEditDto dto)
-        => ToActionResult(await _menuManagementService.UpdateAsync(id, dto));
+    {
+        var ifMatch = RowVersionToken.FromIfMatch(Request.Headers.IfMatch.ToString());
+        if (ifMatch != null)
+        {
+            dto.RowVersion = ifMatch;
+        }
+
+        return ToActionResult(await _menuManagementService.UpdateAsync(id, dto));
+    }
 
     [HttpDelete("{id:long}")]
     [RequireMenuAccess(PermissionAction.Delete, "MNT-MENU-LST")]
+    [Idempotent]
     public async Task<IActionResult> Delete(long id)
         => ToActionResult(await _menuManagementService.DeleteAsync(id));
 
@@ -91,12 +112,30 @@ public class MenuController : ControllerBase
     [HttpGet("assigned/{groupId}")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-MENU-MAP")]
     public async Task<IActionResult> GetAssigned(string groupId)
-        => Ok(ApiResponseFactory.Success(await _menuManagementService.GetAssignedMenuIdsAsync(groupId), "Assigned menus retrieved successfully"));
+    {
+        var ids = await _menuManagementService.GetAssignedMenuIdsAsync(groupId);
+        var etag = RowVersionToken.FormatETag(MenuMapVersion.Compute(groupId, ids));
+        if (etag != null)
+        {
+            Response.Headers.ETag = etag;
+        }
+
+        return Ok(ApiResponseFactory.Success(ids, "Assigned menus retrieved successfully"));
+    }
 
     [HttpPost("save-map")]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-MENU-MAP")]
+    [Idempotent]
     public async Task<IActionResult> SaveMap([FromBody] MenuMapDto dto)
-        => ToActionResult(await _menuManagementService.SaveMenuMapAsync(dto));
+    {
+        var ifMatch = RowVersionToken.FromIfMatch(Request.Headers.IfMatch.ToString());
+        if (ifMatch != null)
+        {
+            dto.RowVersion = ifMatch;
+        }
+
+        return ToActionResult(await _menuManagementService.SaveMenuMapAsync(dto));
+    }
 
     private IActionResult ToActionResult(BaseGeneralResponse result)
     {

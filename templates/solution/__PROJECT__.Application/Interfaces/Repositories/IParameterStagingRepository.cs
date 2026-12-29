@@ -5,6 +5,7 @@ namespace __PROJECT__.Application.Interfaces.Repositories;
 public interface IParameterStagingRepository
 {
     Task<tb_parameter_sytem_temporary?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<tb_parameter_sytem_temporary?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default);
     Task<List<tb_parameter_sytem_temporary_detail>> GetDetailsAsync(
         Guid id,
         CancellationToken cancellationToken = default);

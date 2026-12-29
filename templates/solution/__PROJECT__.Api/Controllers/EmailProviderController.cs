@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using __PROJECT__.Api.Authorization;
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Email;
@@ -43,6 +44,7 @@ public class EmailProviderController : ControllerBase
 
     [HttpPost]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-PARAM-MKR")]
+    [Idempotent]
     public async Task<IActionResult> Save([FromBody] EmailProviderDto request)
     {
         var result = await _emailProviderService.SaveAsync(request);
@@ -52,6 +54,7 @@ public class EmailProviderController : ControllerBase
 
     [HttpDelete("{id:int}")]
     [RequireMenuAccess(PermissionAction.Delete, "MNT-PARAM-MKR")]
+    [Idempotent]
     public async Task<IActionResult> Delete(int id)
     {
         var result = await _emailProviderService.DeleteAsync(id);
@@ -61,6 +64,7 @@ public class EmailProviderController : ControllerBase
 
     [HttpPost("{id:int}/test")]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-PARAM-MKR")]
+    [Idempotent]
     public async Task<IActionResult> Test(int id, [FromQuery] string? recipient)
     {
         try
@@ -72,7 +76,7 @@ public class EmailProviderController : ControllerBase
         catch (Exception ex)
         {
             await _errorLog.LogAsync("EmailProvider", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<string>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<string>("Email provider test failed."));
         }
     }
 }

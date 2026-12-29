@@ -20,6 +20,11 @@ public class UmGroupAppRepository : IUmGroupAppRepository
     public Task<um_group_app?> GetByIdAsync(string groupId, CancellationToken cancellationToken = default)
         => _context.um_group_app.FirstOrDefaultAsync(e => e.group_id == groupId, cancellationToken);
 
+    public Task<um_group_app?> GetByIdForUpdateAsync(string groupId, CancellationToken cancellationToken = default)
+        => _context.um_group_app
+            .FromSqlInterpolated($"SELECT * FROM [dbo].[um_group_app] WITH (UPDLOCK, ROWLOCK) WHERE [group_id] = {groupId}")
+            .FirstOrDefaultAsync(cancellationToken);
+
     public Task<um_group_app?> GetActiveByIdAsync(string groupId, CancellationToken cancellationToken = default)
         => _context.um_group_app.FirstOrDefaultAsync(
             e => e.group_id == groupId && e.isDeleted != true,
@@ -51,6 +56,13 @@ public class TempGroupAppPendingRepository : ITempGroupAppPendingRepository
     public Task<temp_group_app_pending?> GetByIdAsync(long id, CancellationToken cancellationToken = default)
         => _context.temp_group_app_pending.FirstOrDefaultAsync(e => e.id == id, cancellationToken);
 
+    public Task<temp_group_app_pending?> GetByIdForUpdateAsync(
+        long id,
+        CancellationToken cancellationToken = default)
+        => _context.temp_group_app_pending
+            .FromSqlInterpolated($"SELECT * FROM [dbo].[temp_group_app_pending] WITH (UPDLOCK, ROWLOCK) WHERE [id] = {id}")
+            .FirstOrDefaultAsync(cancellationToken);
+
     public Task<bool> ExistsAsync(string groupId, CancellationToken cancellationToken = default)
         => _context.temp_group_app_pending.AnyAsync(e => e.group_id == groupId, cancellationToken);
 
@@ -69,6 +81,13 @@ public class TempUserAppPendingRepository : ITempUserAppPendingRepository
 
     public Task<temp_user_app_pending?> GetByIdAsync(long id, CancellationToken cancellationToken = default)
         => _context.temp_user_app_pending.FirstOrDefaultAsync(e => e.id == id, cancellationToken);
+
+    public Task<temp_user_app_pending?> GetByIdForUpdateAsync(
+        long id,
+        CancellationToken cancellationToken = default)
+        => _context.temp_user_app_pending
+            .FromSqlInterpolated($"SELECT * FROM [dbo].[temp_user_app_pending] WITH (UPDLOCK, ROWLOCK) WHERE [id] = {id}")
+            .FirstOrDefaultAsync(cancellationToken);
 
     public Task<bool> ExistsAsync(string userId, CancellationToken cancellationToken = default)
         => _context.temp_user_app_pending.AnyAsync(e => e.user_id == userId, cancellationToken);
@@ -171,6 +190,13 @@ public class ParameterStagingRepository : IParameterStagingRepository
         CancellationToken cancellationToken = default)
         => _context.tb_parameter_sytem_temporary.FirstOrDefaultAsync(e => e.id == id, cancellationToken);
 
+    public Task<tb_parameter_sytem_temporary?> GetByIdForUpdateAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+        => _context.tb_parameter_sytem_temporary
+            .FromSqlInterpolated($"SELECT * FROM [dbo].[tb_parameter_sytem_temporary] WITH (UPDLOCK, ROWLOCK) WHERE [id] = {id}")
+            .FirstOrDefaultAsync(cancellationToken);
+
     public Task<List<tb_parameter_sytem_temporary_detail>> GetDetailsAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -230,6 +256,9 @@ public class ScreenMenuRepository : IScreenMenuRepository
     private readonly __PROJECT__DbContext _context;
 
     public ScreenMenuRepository(__PROJECT__DbContext context) => _context = context;
+
+    public Task<tb_screen_menu?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
+        => _context.tb_screen_menu.FirstOrDefaultAsync(e => e.id == id, cancellationToken);
 
     public Task<bool> ExistsAsync(string id, CancellationToken cancellationToken = default)
         => _context.tb_screen_menu.AnyAsync(e => e.id == id, cancellationToken);

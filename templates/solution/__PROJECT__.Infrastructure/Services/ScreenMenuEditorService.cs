@@ -1,9 +1,15 @@
+using Microsoft.EntityFrameworkCore;
+
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Screen;
+using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
 using __PROJECT__.Domain.Entities;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Data;
+using __PROJECT__.Infrastructure.Dynamic;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -45,7 +51,19 @@ public class ScreenMenuEditorService : IScreenMenuEditorService
                 return Fail("Screen id and description are required.");
             }
 
-            var exists = await _unitOfWork.ScreenMenus.ExistsAsync(dto.Id);
+            var metadataError = ValidateMetadata(dto);
+            if (metadataError != null)
+            {
+                return Fail(metadataError);
+            }
+
+            var existing = await _unitOfWork.ScreenMenus.GetByIdAsync(dto.Id);
+            var exists = existing != null;
+            if (exists && !RowVersionToken.Matches(existing!.row_version, dto.RowVersion))
+            {
+                throw new ConcurrencyConflictException();
+            }
+
             var type = exists ? Const.ApprovalType.MODIFIED : Const.ApprovalType.ADD;
             if (await HasPendingAsync(dto.Id))
             {
@@ -78,6 +96,10 @@ public class ScreenMenuEditorService : IScreenMenuEditorService
             Add("screen_menu_child_id", dto.ScreenMenuChildId);
             Add("screen_menu_import_excel_process_id", dto.ScreenMenuImportExcelProcessId);
             values["__key"] = dto.Id;
+            if (exists && existing != null)
+            {
+                values["__expected_row_version"] = RowVersionToken.ToToken(existing.row_version) ?? string.Empty;
+            }
 
             if (dto.Child != null && !string.IsNullOrWhiteSpace(dto.Child.ScreenMenuChildId))
             {
@@ -117,6 +139,8 @@ public class ScreenMenuEditorService : IScreenMenuEditorService
                 type = type,
                 created_by = _currentUser.UserId ?? "system",
                 created_date = DateTime.Now,
+                key_value = StagingKey.Truncate(dto.Id),
+                key_hash = StagingKey.ComputeHash("tb_screen_menu", dto.Id),
             };
             var details = values.Select(pair => new tb_parameter_sytem_temporary_detail
             {
@@ -129,11 +153,87 @@ public class ScreenMenuEditorService : IScreenMenuEditorService
             await _unitOfWork.SaveChangesAsync();
             return Success("Screen menu request sent for approval.");
         }
+        catch (ConcurrencyConflictException)
+        {
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Screen menu already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to stage screen menu.");
         }
+    }
+
+    private static string? ValidateMetadata(ScreenMenuEditDto dto)
+    {
+        var error = ValidateFieldFilter(dto.FieldFilter, "field_filter")
+                    ?? SqlMetadataValidator.Validate(dto.QueryLoad, SqlMetadataValidator.SqlMetadataKind.ReadOnly, "query_load")
+                    ?? SqlMetadataValidator.Validate(dto.QueryProcess, SqlMetadataValidator.SqlMetadataKind.Mutation, "query_process")
+                    ?? SqlMetadataValidator.Validate(dto.QueryExportTxt, SqlMetadataValidator.SqlMetadataKind.ReadOnly, "query_export_txt")
+                    ?? SqlMetadataValidator.Validate(dto.QueryDelete, SqlMetadataValidator.SqlMetadataKind.Mutation, "query_delete");
+        if (error != null)
+        {
+            return error;
+        }
+
+        if (dto.Child != null)
+        {
+            error = ValidateFieldFilter(dto.Child.ModalField, "child.modal_field")
+                    ?? SqlMetadataValidator.Validate(
+                        dto.Child.ModalDetailFieldQuery,
+                        SqlMetadataValidator.SqlMetadataKind.ReadOnly,
+                        "child.modal_detail_field_query")
+                    ?? SqlMetadataValidator.Validate(
+                        dto.Child.ModalSaveProcessQuery,
+                        SqlMetadataValidator.SqlMetadataKind.Mutation,
+                        "child.modal_save_process_query");
+            if (error != null)
+            {
+                return error;
+            }
+        }
+
+        if (dto.Import != null)
+        {
+            error = SqlMetadataValidator.ValidateIdentifier(dto.Import.TableName, "import.table_name");
+            if (error != null)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ValidateFieldFilter(string? fieldFilter, string fieldName)
+    {
+        foreach (var field in FieldFilterParser.Parse(fieldFilter))
+        {
+            if (!string.Equals(field.Type, "l", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(field.Extra))
+            {
+                continue;
+            }
+
+            var error = SqlMetadataValidator.Validate(
+                field.Extra,
+                SqlMetadataValidator.SqlMetadataKind.ReadOnly,
+                $"{fieldName}.{field.Id}");
+            if (error != null)
+            {
+                return error;
+            }
+        }
+
+        return null;
     }
 
     private Task<bool> HasPendingAsync(string key)

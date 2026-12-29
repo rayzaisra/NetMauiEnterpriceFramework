@@ -1,9 +1,14 @@
+using Microsoft.EntityFrameworkCore;
+
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Menu;
+using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
 using __PROJECT__.Domain.Entities;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Data;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -45,10 +50,11 @@ public class MenuManagementService : IMenuManagementService
     {
         try
         {
-            dto.MenuUnique = dto.MenuUnique.Trim();
-            if (string.IsNullOrWhiteSpace(dto.MenuUnique) || string.IsNullOrWhiteSpace(dto.MenuName))
+            dto.MenuUnique = (dto.MenuUnique ?? string.Empty).Trim();
+            var menuFieldError = ValidateMenuFields(dto);
+            if (menuFieldError != null)
             {
-                return Fail("Menu unique and name are required.");
+                return Fail(menuFieldError);
             }
 
             if (await _unitOfWork.Menus.ExistsActiveByUniqueAsync(dto.MenuUnique))
@@ -70,10 +76,14 @@ public class MenuManagementService : IMenuManagementService
             await _staging.StageAsync("um_menu", Const.ApprovalType.ADD, BuildPayload(dto));
             return Success("Menu creation request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Menu already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process menu request.");
         }
     }
 
@@ -87,9 +97,15 @@ public class MenuManagementService : IMenuManagementService
                 return Fail("Menu not found.");
             }
 
-            if (string.IsNullOrWhiteSpace(dto.MenuUnique) || string.IsNullOrWhiteSpace(dto.MenuName))
+            if (!RowVersionToken.Matches(menu.row_version, dto.RowVersion))
             {
-                return Fail("Menu unique and name are required.");
+                throw new ConcurrencyConflictException();
+            }
+
+            var menuFieldError = ValidateMenuFields(dto);
+            if (menuFieldError != null)
+            {
+                return Fail(menuFieldError);
             }
 
             if (await _unitOfWork.Menus.ExistsAnyByUniqueExceptIdAsync(dto.MenuUnique, id))
@@ -114,13 +130,27 @@ public class MenuManagementService : IMenuManagementService
             }
 
             dto.Id = id;
-            await _staging.StageAsync("um_menu", Const.ApprovalType.MODIFIED, BuildPayload(dto));
+            var payload = BuildPayload(dto);
+            payload["__expected_row_version"] = RowVersionToken.ToToken(menu.row_version) ?? string.Empty;
+            await _staging.StageAsync("um_menu", Const.ApprovalType.MODIFIED, payload);
             return Success("Menu update request sent for approval.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Menu already has a pending request.");
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process menu request.");
         }
     }
 
@@ -151,10 +181,14 @@ public class MenuManagementService : IMenuManagementService
             });
             return Success("Menu deletion request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Menu already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process menu request.");
         }
     }
 
@@ -180,14 +214,19 @@ public class MenuManagementService : IMenuManagementService
 
     public async Task<BaseGeneralResponse> SaveMenuMapAsync(MenuMapDto dto)
     {
+        await using var transaction = await _unitOfWork.BeginTransactionAsync();
         try
         {
-            if (string.IsNullOrWhiteSpace(dto.GroupId))
+            if (string.IsNullOrWhiteSpace(dto.GroupId)
+                || dto.MenuIds == null
+                || dto.MenuIds.Count > 1000)
             {
-                return Fail("Group is required.");
+                return Fail("Group and menu mapping are required and must be within limits.");
             }
 
-            if (!await _unitOfWork.UmGroupApp.ExistsActiveAsync(dto.GroupId))
+            dto.GroupId = dto.GroupId.Trim();
+            var group = await _unitOfWork.UmGroupApp.GetByIdForUpdateAsync(dto.GroupId);
+            if (group == null || group.isDeleted == true)
             {
                 return Fail("Group not found.");
             }
@@ -218,6 +257,16 @@ public class MenuManagementService : IMenuManagementService
             }
 
             var existing = await _unitOfWork.GroupMenus.GetByGroupAsync(dto.GroupId);
+            var existingIds = existing
+                .Where(e => e.menu_id != null && e.isActive != false && e.isDeleted != true)
+                .Select(e => e.menu_id!.Value);
+            var currentVersion = MenuMapVersion.Compute(dto.GroupId, existingIds);
+            var expectedVersion = RowVersionToken.Normalize(dto.RowVersion);
+            if (!string.Equals(expectedVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ConcurrencyConflictException();
+            }
+
             _unitOfWork.GroupMenus.RemoveRange(existing);
 
             var now = DateTime.Now;
@@ -240,17 +289,52 @@ public class MenuManagementService : IMenuManagementService
             }
 
             await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Success("Menu map saved successfully.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
         }
         catch (Exception ex)
         {
+            await transaction.RollbackAsync(CancellationToken.None);
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process menu request.");
         }
+    }
+
+    private static string? ValidateMenuFields(MenuEditDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.MenuUnique)
+            || string.IsNullOrWhiteSpace(dto.MenuName)
+            || dto.MenuUnique.Length > 100
+            || dto.MenuName.Length > 100)
+        {
+            return "Menu unique and name are required and must be 100 characters or fewer.";
+        }
+
+        if (!InputValidation.IsReasonableText(dto.MenuUrl, 500)
+            || !InputValidation.IsReasonableText(dto.MenuUniqueParent, 100)
+            || !InputValidation.IsReasonableText(dto.MenuIcon, 100)
+            || !InputValidation.IsReasonableText(dto.ComponentType, 100)
+            || !InputValidation.IsReasonableText(dto.ParentLevelId, 10))
+        {
+            return "Menu metadata is invalid or too long.";
+        }
+
+        return null;
     }
 
     private static MenuEditDto MapEdit(um_menu menu) => new()
     {
+        RowVersion = RowVersionToken.ToToken(menu.row_version),
         Id = menu.id,
         MenuUnique = menu.menu_unique,
         MenuName = menu.menu_name,

@@ -1,3 +1,7 @@
+using System.ComponentModel.DataAnnotations;
+
+using __PROJECT__.Application.Common;
+
 namespace __PROJECT__.Application.DTOs.User;
 
 public class UserListItemDto
@@ -17,18 +21,41 @@ public class UserListItemDto
 
 public class UserEditDto
 {
+    [StringLength(128)]
+    public string? RowVersion { get; set; }
+
+    [Required]
+    [StringLength(100)]
+    [RegularExpression(@"^[A-Za-z0-9._-]+$")]
     public string UserId { get; set; } = string.Empty;
+
+    [StringLength(100)]
     public string? FullName { get; set; }
+
+    [OptionalEmailAddress]
+    [StringLength(100)]
     public string? Email { get; set; }
+
+    [StringLength(20)]
     public string? PhoneNumber { get; set; }
+
+    [StringLength(50)]
     public string? GenderId { get; set; }
+
+    [StringLength(200)]
     public string? Password { get; set; }
+
     public bool IsActive { get; set; } = true;
 }
 
 public class UserActionDto
 {
+    [Required]
+    [StringLength(100)]
+    [RegularExpression(@"^[A-Za-z0-9._-]+$")]
     public string UserId { get; set; } = string.Empty;
+
+    [StringLength(200)]
     public string? NewPassword { get; set; }
 }
 

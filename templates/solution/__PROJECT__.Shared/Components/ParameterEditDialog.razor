@@ -99,6 +99,7 @@
 
     private readonly Dictionary<string, string> _values = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, List<DropdownItemDto>> _options = new(StringComparer.OrdinalIgnoreCase);
+    private string? _rowVersion;
     private bool _saving;
 
     private bool IsEdit => Row != null;
@@ -119,7 +120,8 @@
 
         if (Row != null)
         {
-            foreach (var pair in Row.Where(e => !e.Key.Equals("__key", StringComparison.OrdinalIgnoreCase)))
+            _rowVersion = Row.GetValueOrDefault("__row_version");
+            foreach (var pair in Row.Where(e => !e.Key.StartsWith("__", StringComparison.OrdinalIgnoreCase)))
             {
                 _values[pair.Key] = pair.Value;
             }
@@ -145,6 +147,7 @@
         {
             var result = await ParameterApi.SaveAsync(new ParameterSaveRequestDto
             {
+                RowVersion = _rowVersion,
                 TableName = TableName,
                 Key = Row?.GetValueOrDefault("__key"),
                 Values = _values,

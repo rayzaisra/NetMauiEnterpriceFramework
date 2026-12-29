@@ -1,6 +1,11 @@
 USE [__DB_NAME__];
 GO
 
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
+
 CREATE OR ALTER PROCEDURE dbo.usp_parameter_sytem_approval
     @temporaryId uniqueidentifier,
     @type nvarchar(20),
@@ -11,12 +16,17 @@ BEGIN
     SET XACT_ABORT ON;
 
     DECLARE @tableName nvarchar(100), @tempType nvarchar(20), @createdBy nvarchar(100);
+    BEGIN TRANSACTION;
+
     SELECT @tableName = table_name, @tempType = type, @createdBy = created_by
-    FROM dbo.tb_parameter_sytem_temporary
+    FROM dbo.tb_parameter_sytem_temporary WITH (UPDLOCK, ROWLOCK)
     WHERE id = @temporaryId;
 
     IF @tableName IS NULL
-        THROW 51010, N'Pending request not found.', 1;
+    BEGIN
+        COMMIT TRANSACTION;
+        RETURN;
+    END;
 
     IF @tableName NOT IN (N'rf_default_value', N'rf_email_provider', N'rf_email_template',
                           N'rf_files_upload_type', N'rf_group_access_report_set',
@@ -24,9 +34,19 @@ BEGIN
                           N'tb_report_set', N'tb_screen_menu')
         THROW 51011, N'Table is not registered as a parameter.', 1;
 
+    IF @createdBy IS NOT NULL
+       AND LOWER(@createdBy) = LOWER(ISNULL(@approvalId, N''))
+       AND NOT EXISTS (
+           SELECT 1
+           FROM dbo.um_user_group
+           WHERE user_id = @approvalId
+             AND group_id = N'00'
+             AND ISNULL(is_active, 1) = 1
+             AND ISNULL(is_deleted, 0) = 0)
+        THROW 51016, N'Approver must be different from the requester.', 1;
+
     IF LOWER(@type) IN (N'reject', N'rejected')
     BEGIN
-        BEGIN TRANSACTION;
         DELETE FROM dbo.tb_parameter_sytem_temporary_detail WHERE tb_parameter_sytem_temporary_id = @temporaryId;
         DELETE FROM dbo.tb_parameter_sytem_temporary WHERE id = @temporaryId;
         INSERT INTO [__AUDIT_DB_NAME__].[dbo].[tb_log] (entity, log_type, log_msg, created_date, created_by)
@@ -84,7 +104,6 @@ BEGIN
             SET @deleteSql = N'DELETE FROM ' + QUOTENAME(@tableName) + N' WHERE ' + @where;
         END
 
-        BEGIN TRANSACTION;
         EXEC sp_executesql @deleteSql;
         DELETE FROM dbo.tb_parameter_sytem_temporary_detail WHERE tb_parameter_sytem_temporary_id = @temporaryId;
         DELETE FROM dbo.tb_parameter_sytem_temporary WHERE id = @temporaryId;
@@ -146,7 +165,6 @@ BEGIN
 
         DECLARE @insertSql nvarchar(max) =
             N'INSERT INTO ' + QUOTENAME(@tableName) + N' (' + @cols + N') VALUES (' + @vals + N')';
-        BEGIN TRANSACTION;
         EXEC sp_executesql @insertSql;
     END
     ELSE
@@ -162,7 +180,6 @@ BEGIN
 
         DECLARE @updateSql nvarchar(max) =
             N'UPDATE ' + QUOTENAME(@tableName) + N' SET ' + @sets + N' WHERE ' + @where;
-        BEGIN TRANSACTION;
         EXEC sp_executesql @updateSql;
     END;
 

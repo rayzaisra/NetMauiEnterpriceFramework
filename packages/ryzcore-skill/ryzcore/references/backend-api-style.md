@@ -239,6 +239,52 @@ private IActionResult ToActionResult(BaseGeneralResponse result)
   handlers are read-only and repeatable until `tb_export_job.expires_date`.
   Repositories never call `SaveChanges`; `ExportJobRepository` and
   `IdempotencyKeyRepository` use EF atomic updates/raw inserts where needed.
+- Approval/staging governance: check four-eyes before applying decisions
+  (superadmin `"00"` exception audited), lock pending rows with
+  `FromSqlInterpolated("... WITH (UPDLOCK, ROWLOCK)")` inside the transaction
+  repository methods, map unique violations via `DbExceptionHelper` to the
+  pending-conflict response, and validate SQL metadata through
+  `SqlMetadataValidator` at staging/save and approval. Large pending listings
+  must be SQL-side paged (`OFFSET/FETCH`), not `ToListAsync()` then memory
+  paging.
+- Dynamic engine/import: mutations run in `SqlTransaction` with affected-row
+  checks and return generic errors (detail only in `IErrorLogService`);
+  `Idempotency-Key` uses `tb_idempotency_key`; import reads the stream into
+  memory with size/magic/ZIP/OOXML/decompression guards, never stores upload
+  files, caps rows, validates table/columns, and shares
+  `ImportExecutionHelper` (upsert by metadata key or insert) between immediate
+  import and approval. Keep command timeout configurable through
+  `DynamicOptions`.
+- Input validation/error envelope: annotate request DTOs with DataAnnotations,
+  let `ApiBehaviorOptions.InvalidModelStateResponseFactory` return the standard
+  `ApiResponse` 400 envelope (no ProblemDetails/parser detail), validate
+  dictionary/list bounds via `InputValidation`, and map unexpected exceptions to
+  generic messages after logging once through `IErrorLogService`. `catch`
+  blocks must not return `ex.Message`; use generic messages and never duplicate
+  logs in middleware. Map concurrency conflicts to 409 user-friendly envelopes.
+- Payload/timeout: configure global body/multipart limits and request timeout
+  in `Program.cs`; keep upload-specific endpoint limits, pass
+  `CancellationToken`/`RequestAborted` into service/SQL/EF calls, and return
+  504 envelopes on timeout. `ClientErrorController` must redact secrets and
+  ignore unverified user ids; `EmailProviderService.TestAsync` returns/stores
+  only a generic failure message.
+- Idempotency: decorate risky mutations with `[Idempotent]` (resource filter
+  after authorization/permission filters). Use `IdempotencyFingerprint` for key
+  normalization and request hashing; back it with `IUnitOfWork.IdempotencyKeys`
+  (`tb_idempotency_key`), replay stored JSON status/body for same key+hash,
+  return 409 for different hash/in-flight, cap stored body at 64KB, and release
+  reservation on exception/5xx/oversized. Do not wrap GET, login/refresh token
+  responses, or endpoints already using service-level idempotency (dynamic
+  mutations/import, export queue). Missing header must preserve existing
+  behavior; do not add automatic POST retry in clients without a key.
+- Optimistic concurrency: DTOs carry `RowVersion` token, detail controllers set
+  `ETag`, update controllers read `If-Match` into `RowVersion`, services compare
+  with `RowVersionToken.Matches`/`MatchesTokens` and throw
+  `ConcurrencyConflictException` on mismatch/missing version. Catch-all service
+  blocks must rethrow `ConcurrencyConflictException`/`DbUpdateConcurrencyException`
+  so `ApiExceptionMiddleware` returns 409; menu/screen/parameter staging stores
+  expected version in staging details for approval re-check; menu mapping uses
+  `MenuMapVersion` hash + `GetByIdForUpdateAsync` lock transaction.
 - `[AllowAnonymous]` only for login/refresh/forgot/reset/health.
 - Single-item reads return `NotFound(ApiResponseFactory.NotFound<T>(...))`.
 - Never `return new { message = ... }` and never return a bare DTO.

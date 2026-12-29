@@ -6,14 +6,18 @@ using System.Text.RegularExpressions;
 
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Parameter;
+using __PROJECT__.Application.Exceptions;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Entities;
 using __PROJECT__.Domain.Enums;
 using __PROJECT__.Infrastructure.Data;
+using __PROJECT__.Infrastructure.Dynamic;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -44,19 +48,22 @@ public class ParameterEngineService : IParameterEngineService
     private readonly ICurrentUserService _currentUser;
     private readonly IErrorLogService _errorLog;
     private readonly IConfiguration _configuration;
+    private readonly IPermissionService _permissions;
 
     public ParameterEngineService(
         __PROJECT__DbContext context,
         AuditLogDbContext audit,
         ICurrentUserService currentUser,
         IErrorLogService errorLog,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IPermissionService permissions)
     {
         _context = context;
         _audit = audit;
         _currentUser = currentUser;
         _errorLog = errorLog;
         _configuration = configuration;
+        _permissions = permissions;
     }
 
     private string Actor => _currentUser.UserId ?? "system";
@@ -64,13 +71,107 @@ public class ParameterEngineService : IParameterEngineService
     private Task LogErrorAsync(Exception exception)
         => _errorLog.LogAsync("ParameterEngine", "ERROR", exception);
 
-    public async Task<List<ParameterCardDto>> GetCardsAsync()
+    private async Task<BaseGeneralResponse?> ValidateFourEyesAsync(tb_parameter_sytem_temporary temporary, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(temporary.created_by)
+            || !string.Equals(Actor, temporary.created_by, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (await _permissions.IsSuperAdminAsync(_currentUser.UserId, cancellationToken))
+        {
+            return null;
+        }
+
+        return Fail("Approver must be different from the requester.");
+    }
+
+    private static string? ValidateMetadataValues(
+        string tableName,
+        IEnumerable<KeyValuePair<string, string?>> values)
+    {
+        foreach (var pair in values)
+        {
+            var column = pair.Key.Contains('.')
+                ? pair.Key[(pair.Key.LastIndexOf('.') + 1)..]
+                : pair.Key;
+            var normalized = column.ToLowerInvariant();
+            string? error = normalized switch
+            {
+                "query_load" or "query_export_txt" or "modal_detail_field_query" or "query_list" or "field_reff"
+                    => SqlMetadataValidator.Validate(pair.Value, SqlMetadataValidator.SqlMetadataKind.ReadOnly, column),
+                "query_process" or "query_delete" or "modal_save_process_query"
+                    => SqlMetadataValidator.Validate(pair.Value, SqlMetadataValidator.SqlMetadataKind.Mutation, column),
+                "field_filter" or "filter_param"
+                    => ValidateFieldFilterMetadata(pair.Value, column),
+                "table_name" when pair.Key.StartsWith("import.", StringComparison.OrdinalIgnoreCase)
+                                  || string.Equals(tableName, "tb_screen_menu_import_excel_process", StringComparison.OrdinalIgnoreCase)
+                                  || string.Equals(tableName, "__import__", StringComparison.OrdinalIgnoreCase)
+                    => ValidateImportTable(pair.Value),
+                _ => null,
+            };
+            if (error != null)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ValidateFieldFilterMetadata(string? fieldFilter, string fieldName)
+    {
+        foreach (var field in FieldFilterParser.Parse(fieldFilter))
+        {
+            if (!string.Equals(field.Type, "l", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(field.Extra))
+            {
+                continue;
+            }
+
+            var error = SqlMetadataValidator.Validate(
+                field.Extra,
+                SqlMetadataValidator.SqlMetadataKind.ReadOnly,
+                $"{fieldName}.{field.Id}");
+            if (error != null)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ValidateImportTable(string? tableName)
+    {
+        if (string.IsNullOrWhiteSpace(tableName))
+        {
+            return null;
+        }
+
+        var trimmed = tableName.Trim();
+        var identifierError = SqlMetadataValidator.ValidateIdentifier(trimmed, "table_name");
+        if (identifierError != null)
+        {
+            return identifierError;
+        }
+
+        if (!AllowedTables.Contains(trimmed) || string.Equals(trimmed, "__import__", StringComparison.OrdinalIgnoreCase))
+        {
+            return "table_name is not a registered parameter table.";
+        }
+
+        return null;
+    }
+
+    public async Task<List<ParameterCardDto>> GetCardsAsync(CancellationToken cancellationToken = default)
     {
         var pending = await _context.tb_parameter_sytem_temporary
             .Where(e => e.table_name != null)
             .GroupBy(e => e.table_name!)
             .Select(e => new { TableName = e.Key, Count = e.Count() })
-            .ToDictionaryAsync(e => e.TableName, e => e.Count);
+            .ToDictionaryAsync(e => e.TableName, e => e.Count, cancellationToken);
 
         var cards = await _context.tb_parameter_system
             .OrderBy(e => e.description)
@@ -83,7 +184,7 @@ public class ParameterEngineService : IParameterEngineService
                 IsParamUpload = e.is_param_upload == true,
                 Icon = e.icon,
             })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         foreach (var card in cards)
         {
@@ -95,7 +196,7 @@ public class ParameterEngineService : IParameterEngineService
         return cards;
     }
 
-    public async Task<List<ParameterFieldDto>> GetFieldsAsync(string tableName)
+    public async Task<List<ParameterFieldDto>> GetFieldsAsync(string tableName, CancellationToken cancellationToken = default)
     {
         tableName = NormalizeTable(tableName);
         var fields = await _context.tb_parameter_system_detail
@@ -114,24 +215,24 @@ public class ParameterEngineService : IParameterEngineService
                 OrderSeq = e.order_seq,
                 AddClass = e.add_class,
             })
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         if (fields.Count == 0)
         {
-            return await IntrospectFieldsAsync(tableName);
+            return await IntrospectFieldsAsync(tableName, cancellationToken);
         }
 
         return ApplyFieldIds(fields, tableName);
     }
 
-    public async Task<Dictionary<string, List<DropdownItemDto>>> GetOptionsAsync(string tableName)
+    public async Task<Dictionary<string, List<DropdownItemDto>>> GetOptionsAsync(string tableName, CancellationToken cancellationToken = default)
     {
         tableName = NormalizeTable(tableName);
-        var fields = await GetFieldsAsync(tableName);
+        var fields = await GetFieldsAsync(tableName, cancellationToken);
         var result = new Dictionary<string, List<DropdownItemDto>>(StringComparer.OrdinalIgnoreCase);
 
         await using var connection = new SqlConnection(_context.Database.GetConnectionString());
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
 
         foreach (var field in fields.Where(e => string.Equals(e.FieldType, "list", StringComparison.OrdinalIgnoreCase)))
         {
@@ -144,9 +245,9 @@ public class ParameterEngineService : IParameterEngineService
             try
             {
                 using var command = new SqlCommand(field.FieldReff, connection);
-                using var reader = await command.ExecuteReaderAsync();
+                using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 var options = new List<DropdownItemDto>();
-                while (await reader.ReadAsync())
+                while (await reader.ReadAsync(cancellationToken))
                 {
                     options.Add(new DropdownItemDto
                     {
@@ -155,6 +256,10 @@ public class ParameterEngineService : IParameterEngineService
                     });
                 }
                 result[field.FieldName] = options;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -166,75 +271,126 @@ public class ParameterEngineService : IParameterEngineService
         return result;
     }
 
-    public async Task<GeneralListResponseDto<ParameterApprovalRowDto>> GetApprovalRowsAsync(string tableName, DataTableRequestDto request)
+    public async Task<GeneralListResponseDto<ParameterApprovalRowDto>> GetApprovalRowsAsync(string tableName, DataTableRequestDto request, CancellationToken cancellationToken = default)
     {
         tableName = NormalizeTable(tableName);
         var page = Math.Max(1, request.PageNumber);
         var pageSize = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 200);
-
-        var rows = await _context.tb_parameter_sytem_temporary
-            .Where(e => e.table_name == tableName
-                        && (e.type == Const.ApprovalType.ADD
-                            || e.type == Const.ApprovalType.MODIFIED
-                            || e.type == Const.ApprovalType.DELETE))
-            .OrderByDescending(e => e.created_date)
-            .ToListAsync();
-
-        var details = await LoadDetailsAsync(rows.Select(e => e.id));
-        var list = rows.Select(row =>
+        var search = string.IsNullOrWhiteSpace(request.SearchTerm) ? null : request.SearchTerm.Trim();
+        if (search is { Length: > 200 })
         {
-            var fields = details.GetValueOrDefault(row.id) ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            search = search[..200];
+        }
+
+        var descending = string.Equals(request.SortDirection, "desc", StringComparison.OrdinalIgnoreCase);
+        var sortRaw = (request.SortColumn ?? string.Empty).Trim();
+        var typeExpression = "CASE t.type WHEN N'A' THEN N'Insert' WHEN N'M' THEN N'Modify' WHEN N'D' THEN N'Delete' ELSE t.type END";
+        var orderBy = sortRaw.ToLowerInvariant() switch
+        {
+            "typeparameter" => $"{typeExpression} {(descending ? "DESC" : "ASC")}, t.id",
+            "" or "idpending" => $"t.id {(descending ? "DESC" : "ASC")}",
+            _ when Regex.IsMatch(sortRaw, "^[A-Za-z_][A-Za-z0-9_]*$") =>
+                $"(SELECT TOP (1) d.value FROM dbo.tb_parameter_sytem_temporary_detail d " +
+                $"WHERE d.tb_parameter_sytem_temporary_id = t.id AND d.column_name = @sortColumn) " +
+                $"{(descending ? "DESC" : "ASC")}, t.id",
+            _ => "t.id",
+        };
+
+        var where = "t.table_name = @tableName AND t.type IN (N'A', N'M', N'D')";
+        if (search != null)
+        {
+            where += " AND (CONVERT(nvarchar(36), t.id) LIKE @search ESCAPE '\\'" +
+                     $" OR {typeExpression} LIKE @search ESCAPE '\\'" +
+                     " OR EXISTS (SELECT 1 FROM dbo.tb_parameter_sytem_temporary_detail d" +
+                     " WHERE d.tb_parameter_sytem_temporary_id = t.id" +
+                     " AND d.column_name <> N'__key'" +
+                     " AND d.column_name <> N'__expected_row_version'" +
+                     " AND d.column_name NOT IN (N'approval_type_id', N'approved_by', N'approved_date', N'created_by', N'created_date', N'modified_by', N'modified_date', N'deleted_by', N'deleted_date', N'status_approval')" +
+                     " AND d.column_name <> N'configuration_json'" +
+                     " AND LOWER(d.column_name) NOT LIKE N'%password%'" +
+                     " AND LOWER(d.column_name) NOT LIKE N'%secret%'" +
+                     " AND LOWER(d.column_name) NOT LIKE N'%refresh_token%'" +
+                     " AND d.value LIKE @search ESCAPE '\\'))";
+        }
+
+        await using var connection = new SqlConnection(_context.Database.GetConnectionString());
+        await connection.OpenAsync(cancellationToken);
+
+        int total;
+        await using (var countCommand = new SqlCommand(
+                         $"SELECT COUNT(*) FROM dbo.tb_parameter_sytem_temporary t WHERE {where}",
+                         connection))
+        {
+            countCommand.Parameters.AddWithValue("@tableName", tableName);
+            if (search != null)
+            {
+                countCommand.Parameters.AddWithValue("@search", $"%{EscapeLike(search)}%");
+            }
+
+            total = Convert.ToInt32(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        }
+
+        var pageRows = new List<(Guid Id, string? Type)>();
+        if (total > 0)
+        {
+            await using var command = new SqlCommand(
+                $"SELECT t.id, t.type FROM dbo.tb_parameter_sytem_temporary t WHERE {where} " +
+                $"ORDER BY {orderBy} OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY",
+                connection);
+            command.Parameters.AddWithValue("@tableName", tableName);
+            if (search != null)
+            {
+                command.Parameters.AddWithValue("@search", $"%{EscapeLike(search)}%");
+            }
+
+            if (orderBy.Contains("@sortColumn", StringComparison.Ordinal))
+            {
+                command.Parameters.AddWithValue("@sortColumn", sortRaw);
+            }
+
+            command.Parameters.AddWithValue("@offset", (page - 1) * pageSize);
+            command.Parameters.AddWithValue("@pageSize", pageSize);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                pageRows.Add((reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+            }
+        }
+
+        var details = await LoadDetailsAsync(pageRows.Select(e => e.Id), cancellationToken);
+        var data = pageRows.Select(row =>
+        {
+            var fields = details.GetValueOrDefault(row.Id) ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var key in fields.Keys.Where(IsSensitiveParameterColumn).ToList())
             {
                 fields.Remove(key);
             }
 
+            fields.Remove("__expected_row_version");
             return new ParameterApprovalRowDto
             {
-                IdPending = row.id,
-                TypeParameter = row.type == Const.ApprovalType.ADD ? "Insert" : TypeLabel(row.type),
+                IdPending = row.Id,
+                TypeParameter = row.Type == Const.ApprovalType.ADD ? "Insert" : TypeLabel(row.Type),
                 Fields = fields,
             };
         }).ToList();
 
-        if (!string.IsNullOrWhiteSpace(request.SearchTerm))
-        {
-            var search = request.SearchTerm.Trim();
-            list = list.Where(row =>
-                row.IdPending.ToString().Contains(search, StringComparison.OrdinalIgnoreCase)
-                || row.TypeParameter.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || row.Fields.Values.Any(value => value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true))
-                .ToList();
-        }
-
-        var descending = string.Equals(request.SortDirection, "desc", StringComparison.OrdinalIgnoreCase);
-        var sortColumn = request.SortColumn ?? string.Empty;
-        list = sortColumn.ToLowerInvariant() switch
-        {
-            "typeparameter" => descending ? list.OrderByDescending(e => e.TypeParameter).ToList() : list.OrderBy(e => e.TypeParameter).ToList(),
-            "idpending" => descending ? list.OrderByDescending(e => e.IdPending).ToList() : list.OrderBy(e => e.IdPending).ToList(),
-            "" => descending ? list.OrderByDescending(e => e.IdPending).ToList() : list.OrderBy(e => e.IdPending).ToList(),
-            _ => descending
-                ? list.OrderByDescending(e => e.Fields.GetValueOrDefault(sortColumn) ?? string.Empty).ToList()
-                : list.OrderBy(e => e.Fields.GetValueOrDefault(sortColumn) ?? string.Empty).ToList(),
-        };
-
         return new GeneralListResponseDto<ParameterApprovalRowDto>
         {
-            Data = list.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
-            TotalCount = list.Count,
+            Data = data,
+            TotalCount = total,
         };
     }
 
-    public async Task<ParameterListResponseDto> GetListAsync(string tableName, DataTableRequestDto request)
+    public async Task<ParameterListResponseDto> GetListAsync(string tableName, DataTableRequestDto request, CancellationToken cancellationToken = default)
     {
         tableName = NormalizeTable(tableName);
         if (string.Equals(tableName, EmailProviderTable, StringComparison.OrdinalIgnoreCase))
         {
-            return await GetEmailProviderListAsync(tableName, request);
+            return await GetEmailProviderListAsync(tableName, request, cancellationToken);
         }
 
-        var fields = await GetFieldsAsync(tableName);
+        var fields = await GetFieldsAsync(tableName, cancellationToken);
         var keyFields = GetKeyFields(fields);
         var searchFields = fields.Where(e => !string.Equals(e.FieldType, "bit", StringComparison.OrdinalIgnoreCase)).Take(8).ToList();
 
@@ -246,7 +402,8 @@ public class ParameterEngineService : IParameterEngineService
         var descending = string.Equals(request.SortDirection, "desc", StringComparison.OrdinalIgnoreCase);
 
         await using var connection = new SqlConnection(_context.Database.GetConnectionString());
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
+        var hasRowVersion = await HasColumnAsync(connection, tableName, "row_version", cancellationToken);
 
         var filters = new List<string>();
         if (search != null)
@@ -254,7 +411,7 @@ public class ParameterEngineService : IParameterEngineService
             filters.Add("(" + string.Join(" OR ", searchFields.Select(e => $"CAST({Quote(e.FieldName)} AS nvarchar(1000)) LIKE @search")) + ")");
         }
 
-        if (await HasColumnAsync(connection, tableName, "is_deleted"))
+        if (await HasColumnAsync(connection, tableName, "is_deleted", cancellationToken))
         {
             filters.Add("[is_deleted] = 0");
         }
@@ -266,7 +423,7 @@ public class ParameterEngineService : IParameterEngineService
         {
             countCommand.Parameters.AddWithValue("@search", $"%{search}%");
         }
-        var total = Convert.ToInt32(await countCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+        var total = Convert.ToInt32(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
 
         var command = new SqlCommand(
             $"SELECT * FROM [dbo].{Quote(tableName)}{where} ORDER BY {Quote(sortField)} {(descending ? "DESC" : "ASC")} " +
@@ -279,9 +436,9 @@ public class ParameterEngineService : IParameterEngineService
         }
 
         var rows = new List<Dictionary<string, string>>();
-        await using (var reader = await command.ExecuteReaderAsync())
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            while (await reader.ReadAsync())
+            while (await reader.ReadAsync(cancellationToken))
             {
                 var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var field in fields)
@@ -291,6 +448,15 @@ public class ParameterEngineService : IParameterEngineService
                 }
 
                 row["__key"] = EncodeKey(keyFields.Select(e => row.GetValueOrDefault(e.FieldName)).ToList());
+                if (hasRowVersion)
+                {
+                    var rowVersionOrdinal = reader.GetOrdinal("row_version");
+                    if (!reader.IsDBNull(rowVersionOrdinal))
+                    {
+                        row["__row_version"] = Convert.ToBase64String((byte[])reader.GetValue(rowVersionOrdinal));
+                    }
+                }
+
                 rows.Add(row);
             }
         }
@@ -309,15 +475,15 @@ public class ParameterEngineService : IParameterEngineService
         };
     }
 
-    public async Task<Dictionary<string, string>?> GetAsync(string tableName, string? key)
+    public async Task<Dictionary<string, string>?> GetAsync(string tableName, string? key, CancellationToken cancellationToken = default)
     {
         tableName = NormalizeTable(tableName);
         if (string.Equals(tableName, EmailProviderTable, StringComparison.OrdinalIgnoreCase))
         {
-            return await GetEmailProviderAsync(key);
+            return await GetEmailProviderAsync(key, cancellationToken);
         }
 
-        var fields = await GetFieldsAsync(tableName);
+        var fields = await GetFieldsAsync(tableName, cancellationToken);
         var keyFields = GetKeyFields(fields);
         var keyValues = DecodeKey(key);
         if (keyValues.Count != keyFields.Count)
@@ -326,10 +492,10 @@ public class ParameterEngineService : IParameterEngineService
         }
 
         await using var connection = new SqlConnection(_context.Database.GetConnectionString());
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
 
         var where = string.Join(" AND ", keyFields.Select((field, index) => $"{Quote(field.FieldName)} = @k{index}"));
-        if (await HasColumnAsync(connection, tableName, "is_deleted"))
+        if (await HasColumnAsync(connection, tableName, "is_deleted", cancellationToken))
         {
             where += " AND [is_deleted] = 0";
         }
@@ -340,8 +506,8 @@ public class ParameterEngineService : IParameterEngineService
             command.Parameters.AddWithValue($"@k{index}", ParseParameter(keyValues[index], keyFields[index].FieldType));
         }
 
-        await using var reader = await command.ExecuteReaderAsync();
-        if (!await reader.ReadAsync())
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -354,14 +520,28 @@ public class ParameterEngineService : IParameterEngineService
         }
 
         row["__key"] = EncodeKey(keyFields.Select(e => row.GetValueOrDefault(e.FieldName)).ToList());
+        try
+        {
+            var rowVersionOrdinal = reader.GetOrdinal("row_version");
+            if (!reader.IsDBNull(rowVersionOrdinal))
+            {
+                row["__row_version"] = Convert.ToBase64String((byte[])reader.GetValue(rowVersionOrdinal));
+            }
+        }
+        catch (IndexOutOfRangeException)
+        {
+            // Table has no row_version column.
+        }
+
         return row;
     }
 
     private async Task<ParameterListResponseDto> GetEmailProviderListAsync(
         string tableName,
-        DataTableRequestDto request)
+        DataTableRequestDto request,
+        CancellationToken cancellationToken = default)
     {
-        var fields = await GetFieldsAsync(tableName);
+        var fields = await GetFieldsAsync(tableName, cancellationToken);
         var page = Math.Max(1, request.PageNumber);
         var pageSize = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 200);
         var search = string.IsNullOrWhiteSpace(request.SearchTerm) ? null : request.SearchTerm.Trim();
@@ -388,11 +568,11 @@ public class ParameterEngineService : IParameterEngineService
             _ => query.OrderBy(e => e.priority ?? 100).ThenBy(e => e.id),
         };
 
-        var total = await query.CountAsync();
+        var total = await query.CountAsync(cancellationToken);
         var entities = await query
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return new ParameterListResponseDto
         {
@@ -408,7 +588,7 @@ public class ParameterEngineService : IParameterEngineService
         };
     }
 
-    private async Task<Dictionary<string, string>?> GetEmailProviderAsync(string? key)
+    private async Task<Dictionary<string, string>?> GetEmailProviderAsync(string? key, CancellationToken cancellationToken = default)
     {
         var keyValues = DecodeKey(key);
         if (keyValues.Count != 1 || !int.TryParse(keyValues[0], out var id))
@@ -417,11 +597,11 @@ public class ParameterEngineService : IParameterEngineService
         }
 
         var entity = await _context.rf_email_provider
-            .FirstOrDefaultAsync(e => e.id == id && e.isDeleted != true);
+            .FirstOrDefaultAsync(e => e.id == id && e.isDeleted != true, cancellationToken);
         return entity == null ? null : MapEmailProviderRow(entity);
     }
 
-    private async Task<BaseGeneralResponse> SaveEmailProviderAsync(ParameterSaveRequestDto request)
+    private async Task<BaseGeneralResponse> SaveEmailProviderAsync(ParameterSaveRequestDto request, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -434,7 +614,7 @@ public class ParameterEngineService : IParameterEngineService
                 : ParseIntValue(values.GetValueOrDefault("id"), 0);
 
             var existing = id > 0
-                ? await _context.rf_email_provider.FirstOrDefaultAsync(e => e.id == id && e.isDeleted != true)
+                ? await _context.rf_email_provider.FirstOrDefaultAsync(e => e.id == id && e.isDeleted != true, cancellationToken)
                 : null;
             if (id > 0 && existing == null)
             {
@@ -579,11 +759,14 @@ public class ParameterEngineService : IParameterEngineService
             var encodedKey = existing == null
                 ? string.Empty
                 : EncodeKey(new[] { existing.id.ToString(CultureInfo.InvariantCulture) });
-            if (existing != null && await HasPendingAsync(EmailProviderTable, encodedKey))
+            if (existing != null && await HasPendingAsync(EmailProviderTable, encodedKey, cancellationToken))
             {
                 return Fail("This parameter already has a pending request.");
             }
 
+            var stagingKey = existing == null
+                ? $"new:{providerType}:{fromEmail}"
+                : encodedKey;
             var temporary = new tb_parameter_sytem_temporary
             {
                 id = Guid.NewGuid(),
@@ -591,8 +774,12 @@ public class ParameterEngineService : IParameterEngineService
                 type = existing == null ? Const.ApprovalType.ADD : Const.ApprovalType.MODIFIED,
                 created_by = Actor,
                 created_date = DateTime.Now,
+                key_value = StagingKey.Truncate(existing == null
+                    ? $"{providerType}:{fromEmail}"
+                    : existing.id.ToString(CultureInfo.InvariantCulture)),
+                key_hash = StagingKey.ComputeHash(EmailProviderTable, stagingKey),
             };
-            await _context.tb_parameter_sytem_temporary.AddAsync(temporary);
+            await _context.tb_parameter_sytem_temporary.AddAsync(temporary, cancellationToken);
 
             foreach (var pair in actualValues)
             {
@@ -602,7 +789,7 @@ public class ParameterEngineService : IParameterEngineService
                     column_name = pair.Key,
                     value = pair.Value,
                     value_before = existing == null ? null : GetExistingEmailProviderValue(existing, pair.Key),
-                });
+                }, cancellationToken);
             }
 
             foreach (var field in new[]
@@ -616,7 +803,7 @@ public class ParameterEngineService : IParameterEngineService
                     tb_parameter_sytem_temporary_id = temporary.id,
                     column_name = field,
                     value = IsSensitiveParameterColumn(field) ? null : values.GetValueOrDefault(field),
-                });
+                }, cancellationToken);
             }
 
             await _context.tb_parameter_sytem_temporary_detail.AddAsync(new tb_parameter_sytem_temporary_detail
@@ -624,28 +811,37 @@ public class ParameterEngineService : IParameterEngineService
                 tb_parameter_sytem_temporary_id = temporary.id,
                 column_name = "__key",
                 value = encodedKey,
-            });
+            }, cancellationToken);
 
-            await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync(cancellationToken);
             return Success("Parameter request sent for approval.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("This parameter already has a pending request.");
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process parameter request.");
         }
     }
 
     private async Task<BaseGeneralResponse> ApproveEmailProviderAsync(
         tb_parameter_sytem_temporary temporary,
-        Dictionary<string, string?> details)
+        Dictionary<string, string?> details,
+        CancellationToken cancellationToken = default)
     {
         try
         {
             var now = DateTime.Now;
             var id = ParseIntValue(Get(details, "id"), 0);
             var entity = id > 0
-                ? await _context.rf_email_provider.FirstOrDefaultAsync(e => e.id == id)
+                ? await _context.rf_email_provider.FirstOrDefaultAsync(e => e.id == id, cancellationToken)
                 : null;
 
             if (temporary.type == Const.ApprovalType.DELETE)
@@ -671,7 +867,7 @@ public class ParameterEngineService : IParameterEngineService
                 entity ??= new rf_email_provider();
                 if (isNew)
                 {
-                    await _context.rf_email_provider.AddAsync(entity);
+                    await _context.rf_email_provider.AddAsync(entity, cancellationToken);
                 }
 
                 entity.provider_type = Get(details, "provider_type") ?? "NONE";
@@ -695,16 +891,16 @@ public class ParameterEngineService : IParameterEngineService
                 }
             }
 
-            await RemoveTemporaryAsync(temporary);
-            await _context.SaveChangesAsync();
-            await AuditAsync("ParameterApproval", "APPROVE",
-                $"{EmailProviderTable} approved ({TypeLabel(temporary.type)}).");
             return Success("Parameter approval applied.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process parameter request.");
         }
     }
 
@@ -794,24 +990,36 @@ public class ParameterEngineService : IParameterEngineService
         return bool.TryParse(value, out var result) ? result : fallback;
     }
 
-    public async Task<BaseGeneralResponse> SaveAsync(ParameterSaveRequestDto request)
+    public async Task<BaseGeneralResponse> SaveAsync(ParameterSaveRequestDto request, CancellationToken cancellationToken = default)
     {
         try
         {
+            var valuesError = InputValidation.ValidateDictionary(request.Values);
+            if (valuesError != null)
+            {
+                return Fail("Parameter values are invalid.");
+            }
+
             var tableName = NormalizeTable(request.TableName);
             if (string.Equals(tableName, EmailProviderTable, StringComparison.OrdinalIgnoreCase))
             {
-                return await SaveEmailProviderAsync(request);
+                return await SaveEmailProviderAsync(request, cancellationToken);
             }
 
-            var fields = await GetFieldsAsync(tableName);
+            var fields = await GetFieldsAsync(tableName, cancellationToken);
             var keyFields = GetKeyFields(fields);
             var keyValues = DecodeKey(request.Key);
             var existing = keyValues.Count == keyFields.Count
-                ? await GetAsync(tableName, request.Key)
+                ? await GetAsync(tableName, request.Key, cancellationToken)
                 : null;
             var isEdit = existing != null;
             var type = isEdit ? Const.ApprovalType.MODIFIED : Const.ApprovalType.ADD;
+            var hasVersionColumn = isEdit && existing!.ContainsKey("__row_version");
+            var currentVersion = hasVersionColumn ? existing!["__row_version"] : null;
+            if (hasVersionColumn && !RowVersionToken.MatchesTokens(currentVersion, request.RowVersion))
+            {
+                throw new ConcurrencyConflictException();
+            }
 
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             for (var index = 0; index < keyFields.Count; index++)
@@ -834,8 +1042,17 @@ public class ParameterEngineService : IParameterEngineService
                 }
             }
 
+            var metadataError = ValidateMetadataValues(
+                tableName,
+                values.Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)));
+            if (metadataError != null)
+            {
+                return Fail(metadataError);
+            }
+
+            var readableKey = string.Join(" / ", keyFields.Select(e => values.GetValueOrDefault(e.FieldName)));
             var encodedKey = EncodeKey(keyFields.Select(e => values.GetValueOrDefault(e.FieldName)).ToList());
-            if (await HasPendingAsync(tableName, encodedKey))
+            if (await HasPendingAsync(tableName, encodedKey, cancellationToken))
             {
                 return Fail("This parameter already has a pending request.");
             }
@@ -847,8 +1064,10 @@ public class ParameterEngineService : IParameterEngineService
                 type = type,
                 created_by = Actor,
                 created_date = DateTime.Now,
+                key_value = StagingKey.Truncate(readableKey),
+                key_hash = StagingKey.ComputeHash(tableName, encodedKey),
             };
-            await _context.tb_parameter_sytem_temporary.AddAsync(temporary);
+            await _context.tb_parameter_sytem_temporary.AddAsync(temporary, cancellationToken);
 
             foreach (var field in fields)
             {
@@ -858,7 +1077,7 @@ public class ParameterEngineService : IParameterEngineService
                     column_name = field.FieldName,
                     value = values.GetValueOrDefault(field.FieldName),
                     value_before = existing?.GetValueOrDefault(field.FieldName),
-                });
+                }, cancellationToken);
             }
 
             await _context.tb_parameter_sytem_temporary_detail.AddAsync(new tb_parameter_sytem_temporary_detail
@@ -866,33 +1085,58 @@ public class ParameterEngineService : IParameterEngineService
                 tb_parameter_sytem_temporary_id = temporary.id,
                 column_name = "__key",
                 value = encodedKey,
-            });
+            }, cancellationToken);
+            if (hasVersionColumn)
+            {
+                await _context.tb_parameter_sytem_temporary_detail.AddAsync(new tb_parameter_sytem_temporary_detail
+                {
+                    tb_parameter_sytem_temporary_id = temporary.id,
+                    column_name = "__expected_row_version",
+                    value = currentVersion,
+                }, cancellationToken);
+            }
 
-            await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync(cancellationToken);
             return Success("Parameter request sent for approval.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ConcurrencyConflictException)
+        {
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("This parameter already has a pending request.");
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process parameter request.");
         }
     }
 
-    public async Task<BaseGeneralResponse> DeleteAsync(string tableName, string? key)
+    public async Task<BaseGeneralResponse> DeleteAsync(string tableName, string? key, CancellationToken cancellationToken = default)
     {
         try
         {
             tableName = NormalizeTable(tableName);
-            var fields = await GetFieldsAsync(tableName);
+            var fields = await GetFieldsAsync(tableName, cancellationToken);
             var keyFields = GetKeyFields(fields);
             var keyValues = DecodeKey(key);
-            var existing = await GetAsync(tableName, key);
+            var existing = await GetAsync(tableName, key, cancellationToken);
             if (existing == null || keyValues.Count != keyFields.Count)
             {
                 return Fail("Parameter not found.");
             }
 
-            if (await HasPendingAsync(tableName, key ?? string.Empty))
+            if (await HasPendingAsync(tableName, key ?? string.Empty, cancellationToken))
             {
                 return Fail("This parameter already has a pending request.");
             }
@@ -904,8 +1148,10 @@ public class ParameterEngineService : IParameterEngineService
                 type = Const.ApprovalType.DELETE,
                 created_by = Actor,
                 created_date = DateTime.Now,
+                key_value = StagingKey.Truncate(string.Join(" / ", keyValues)),
+                key_hash = StagingKey.ComputeHash(tableName, key ?? string.Empty),
             };
-            await _context.tb_parameter_sytem_temporary.AddAsync(temporary);
+            await _context.tb_parameter_sytem_temporary.AddAsync(temporary, cancellationToken);
 
             for (var index = 0; index < keyFields.Count; index++)
             {
@@ -914,7 +1160,7 @@ public class ParameterEngineService : IParameterEngineService
                     tb_parameter_sytem_temporary_id = temporary.id,
                     column_name = keyFields[index].FieldName,
                     value = keyValues[index],
-                });
+                }, cancellationToken);
             }
 
             await _context.tb_parameter_sytem_temporary_detail.AddAsync(new tb_parameter_sytem_temporary_detail
@@ -922,47 +1168,154 @@ public class ParameterEngineService : IParameterEngineService
                 tb_parameter_sytem_temporary_id = temporary.id,
                 column_name = "__key",
                 value = key,
-            });
+            }, cancellationToken);
 
-            await _context.SaveChangesAsync();
+            await _context.SaveChangesAsync(cancellationToken);
             return Success("Parameter deletion request sent for approval.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ConcurrencyConflictException)
+        {
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("This parameter already has a pending request.");
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process parameter request.");
         }
     }
 
-    public async Task<GeneralListResponseDto<ParameterPendingListItemDto>> GetPendingAsync(ParameterPendingRequestDto request)
+    public async Task<GeneralListResponseDto<ParameterPendingListItemDto>> GetPendingAsync(ParameterPendingRequestDto request, CancellationToken cancellationToken = default)
     {
         var page = Math.Max(1, request.PageNumber);
         var pageSize = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 200);
-
-        var query = _context.tb_parameter_sytem_temporary.Where(e =>
-            e.table_name != null
-            && AllowedTableNames.Contains(e.table_name)
-            && (e.type == Const.ApprovalType.ADD
-                || e.type == Const.ApprovalType.MODIFIED
-                || e.type == Const.ApprovalType.DELETE));
-
-        if (!string.IsNullOrWhiteSpace(request.TableName))
+        var search = string.IsNullOrWhiteSpace(request.SearchTerm) ? null : request.SearchTerm.Trim();
+        if (search is { Length: > 200 })
         {
-            var tableName = NormalizeTable(request.TableName);
-            query = query.Where(e => e.table_name == tableName);
+            search = search[..200];
         }
 
-        var rows = await query.OrderByDescending(e => e.created_date).ToListAsync();
-        var details = await LoadDetailsAsync(rows.Select(e => e.id));
-        var requesters = await _context.um_user_app
-            .Where(e => e.user_id != null)
-            .ToDictionaryAsync(e => e.user_id, e => e.full_name);
+        var tableFilter = string.IsNullOrWhiteSpace(request.TableName)
+            ? null
+            : NormalizeTable(request.TableName);
+        var descending = string.Equals(request.SortDirection, "desc", StringComparison.OrdinalIgnoreCase);
+        var allowedList = string.Join(", ", AllowedTableNames.Select(name => $"N'{name}'"));
+        var tableFilterSql = tableFilter == null ? string.Empty : " AND t.table_name = @tableName";
+        var cte = $"""
+            ;WITH Pending AS (
+                SELECT t.id, t.table_name, t.type, t.created_by, t.created_date,
+                       COALESCE(NULLIF(t.key_value, N''), kd.value) AS key_raw,
+                       imp_target.value AS import_target,
+                       imp_file.value AS import_file,
+                       imp_summary.value AS import_summary,
+                       u.full_name AS requester_name,
+                       s.summary AS summary_text
+                FROM dbo.tb_parameter_sytem_temporary t
+                LEFT JOIN dbo.tb_parameter_sytem_temporary_detail kd
+                    ON kd.tb_parameter_sytem_temporary_id = t.id AND kd.column_name = N'__key'
+                LEFT JOIN dbo.tb_parameter_sytem_temporary_detail imp_target
+                    ON imp_target.tb_parameter_sytem_temporary_id = t.id AND imp_target.column_name = N'__target'
+                LEFT JOIN dbo.tb_parameter_sytem_temporary_detail imp_file
+                    ON imp_file.tb_parameter_sytem_temporary_id = t.id AND imp_file.column_name = N'__file_name'
+                LEFT JOIN dbo.tb_parameter_sytem_temporary_detail imp_summary
+                    ON imp_summary.tb_parameter_sytem_temporary_id = t.id AND imp_summary.column_name = N'__summary'
+                LEFT JOIN dbo.um_user_app u ON u.user_id = t.created_by
+                OUTER APPLY (
+                    SELECT STRING_AGG(x.part, N', ') WITHIN GROUP (ORDER BY x.column_name) AS summary
+                    FROM (
+                        SELECT TOP (3) d.column_name, CONCAT(d.column_name, N'=', ISNULL(d.value, N'')) AS part
+                        FROM dbo.tb_parameter_sytem_temporary_detail d
+                        WHERE d.tb_parameter_sytem_temporary_id = t.id
+                          AND d.column_name <> N'__key'
+                          AND d.column_name <> N'__expected_row_version'
+                          AND d.column_name NOT IN (N'approval_type_id', N'approved_by', N'approved_date', N'created_by', N'created_date', N'modified_by', N'modified_date', N'deleted_by', N'deleted_date', N'status_approval')
+                          AND d.column_name <> N'configuration_json'
+                          AND LOWER(d.column_name) NOT LIKE N'%password%'
+                          AND LOWER(d.column_name) NOT LIKE N'%secret%'
+                          AND LOWER(d.column_name) NOT LIKE N'%refresh_token%'
+                        ORDER BY d.column_name
+                    ) x
+                ) s
+                WHERE t.table_name IS NOT NULL
+                  AND t.table_name IN ({allowedList})
+                  AND t.type IN (N'A', N'M', N'D'){tableFilterSql}
+            ),
+            Filtered AS (
+                SELECT p.*,
+                       CASE WHEN p.table_name = N'__import__' THEN COALESCE(p.import_target, N'import') ELSE p.table_name END AS display_table,
+                       CASE WHEN p.table_name = N'__import__' THEN COALESCE(p.import_file, p.key_raw) ELSE p.key_raw END AS display_key,
+                       CASE WHEN p.table_name = N'__import__' THEN p.import_summary ELSE p.summary_text END AS display_summary
+                FROM Pending p
+            )
+            """;
 
-        var list = rows.Select(row =>
+        var searchFilter = "(@search IS NULL OR display_table LIKE @search ESCAPE '\\' OR display_key LIKE @search ESCAPE '\\' OR display_summary LIKE @search ESCAPE '\\' OR requester_name LIKE @search ESCAPE '\\')";
+        var orderBy = (request.SortColumn ?? string.Empty).ToLowerInvariant() switch
         {
-            var values = details.GetValueOrDefault(row.id) ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            "keyvalue" => $"display_key {(descending ? "DESC" : "ASC")}",
+            "tablename" => $"display_table {(descending ? "DESC" : "ASC")}",
+            "summary" => $"display_summary {(descending ? "DESC" : "ASC")}",
+            "requesterfullname" => $"requester_name {(descending ? "DESC" : "ASC")}",
+            "createddate" => $"created_date {(descending ? "DESC" : "ASC")}",
+            _ => $"display_table {(descending ? "DESC" : "ASC")}",
+        };
+        var tieBreaker = orderBy.Contains("created_date", StringComparison.OrdinalIgnoreCase)
+            ? "id"
+            : "created_date DESC, id";
+
+        await using var connection = new SqlConnection(_context.Database.GetConnectionString());
+        await connection.OpenAsync(cancellationToken);
+
+        int total;
+        await using (var countCommand = new SqlCommand(
+                         $"{cte} SELECT COUNT(*) FROM Filtered WHERE {searchFilter}",
+                         connection))
+        {
+            AddPendingParameters(countCommand, tableFilter, search);
+            total = Convert.ToInt32(await countCommand.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        }
+
+        var pageRows = new List<(Guid Id, string? TableName, string? Type, string? CreatedBy, DateTime? CreatedDate, string? RequesterName)>();
+        if (total > 0)
+        {
+            await using var command = new SqlCommand(
+                $"{cte} SELECT id, table_name, type, created_by, created_date, requester_name " +
+                $"FROM Filtered WHERE {searchFilter} " +
+                $"ORDER BY {orderBy}, {tieBreaker} OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY",
+                connection);
+            AddPendingParameters(command, tableFilter, search);
+            command.Parameters.AddWithValue("@offset", (page - 1) * pageSize);
+            command.Parameters.AddWithValue("@pageSize", pageSize);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                pageRows.Add((
+                    reader.GetGuid(0),
+                    reader.IsDBNull(1) ? null : reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3),
+                    reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5)));
+            }
+        }
+
+        var details = await LoadDetailsAsync(pageRows.Select(e => e.Id), cancellationToken);
+        var data = pageRows.Select(row =>
+        {
+            var values = details.GetValueOrDefault(row.Id) ?? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             var key = Get(values, "__key");
-            var isImport = string.Equals(row.table_name, "__import__", StringComparison.OrdinalIgnoreCase);
+            var isImport = string.Equals(row.TableName, "__import__", StringComparison.OrdinalIgnoreCase);
             var keyValue = isImport
                 ? Get(values, "__file_name") ?? key
                 : string.Join(" / ", DecodeKey(key));
@@ -970,76 +1323,144 @@ public class ParameterEngineService : IParameterEngineService
                 ? Get(values, "__summary")
                 : string.Join(", ", values
                     .Where(e => !e.Key.Equals("__key", StringComparison.OrdinalIgnoreCase)
+                                && !e.Key.Equals("__expected_row_version", StringComparison.OrdinalIgnoreCase)
                                 && !IsAuditDetail(e.Key)
                                 && !IsSensitiveParameterColumn(e.Key))
                     .Take(3)
                     .Select(e => $"{e.Key}={e.Value}"));
             return new ParameterPendingListItemDto
             {
-                Id = row.id,
-                TableName = isImport ? Get(values, "__target") ?? "import" : row.table_name ?? string.Empty,
-                Type = isImport ? "Import" : TypeLabel(row.type),
+                Id = row.Id,
+                TableName = isImport ? Get(values, "__target") ?? "import" : row.TableName ?? string.Empty,
+                Type = isImport ? "Import" : TypeLabel(row.Type),
                 KeyValue = keyValue,
                 Summary = summary,
-                RequesterFullName = requesters.GetValueOrDefault(row.created_by ?? string.Empty) ?? row.created_by,
-                CreatedDate = row.created_date,
+                RequesterFullName = row.RequesterName ?? row.CreatedBy,
+                CreatedDate = row.CreatedDate,
             };
         }).ToList();
 
-        if (!string.IsNullOrWhiteSpace(request.SearchTerm))
-        {
-            var search = request.SearchTerm.Trim();
-            list = list.Where(e =>
-                e.TableName.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || (e.KeyValue?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
-                || (e.Summary?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
-                || (e.RequesterFullName?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
-        }
-
-        var descending = string.Equals(request.SortDirection, "desc", StringComparison.OrdinalIgnoreCase);
-        list = (request.SortColumn ?? string.Empty).ToLowerInvariant() switch
-        {
-            "keyvalue" => descending ? list.OrderByDescending(e => e.KeyValue).ToList() : list.OrderBy(e => e.KeyValue).ToList(),
-            "tablename" => descending ? list.OrderByDescending(e => e.TableName).ToList() : list.OrderBy(e => e.TableName).ToList(),
-            "summary" => descending ? list.OrderByDescending(e => e.Summary).ToList() : list.OrderBy(e => e.Summary).ToList(),
-            "requesterfullname" => descending ? list.OrderByDescending(e => e.RequesterFullName).ToList() : list.OrderBy(e => e.RequesterFullName).ToList(),
-            "createddate" => descending ? list.OrderByDescending(e => e.CreatedDate).ToList() : list.OrderBy(e => e.CreatedDate).ToList(),
-            _ => descending ? list.OrderByDescending(e => e.TableName).ToList() : list.OrderBy(e => e.TableName).ToList(),
-        };
-
         return new GeneralListResponseDto<ParameterPendingListItemDto>
         {
-            Data = list.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
-            TotalCount = list.Count,
+            Data = data,
+            TotalCount = total,
         };
     }
 
-    public async Task<BaseGeneralResponse> ApproveAsync(Guid id)
+    private static void AddPendingParameters(SqlCommand command, string? tableFilter, string? search)
     {
-        var temporary = await _context.tb_parameter_sytem_temporary.FirstOrDefaultAsync(e => e.id == id);
-        if (temporary == null || string.IsNullOrWhiteSpace(temporary.table_name))
+        if (tableFilter != null)
         {
-            return Fail("Pending request not found.");
+            command.Parameters.AddWithValue("@tableName", tableFilter);
         }
 
-        var tableName = NormalizeTable(temporary.table_name);
-        var details = await LoadDetailsAsync(id);
-        if (string.Equals(tableName, EmailProviderTable, StringComparison.OrdinalIgnoreCase))
-        {
-            return await ApproveEmailProviderAsync(temporary, details);
-        }
+        command.Parameters.AddWithValue("@search", search == null ? DBNull.Value : $"%{EscapeLike(search)}%");
+    }
 
-        if (tableName == "__import__" && details.ContainsKey("__import"))
-        {
-            return await ApproveImportAsync(temporary, details);
-        }
+    private static string EscapeLike(string value)
+        => value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal)
+            .Replace("[", "\\[", StringComparison.Ordinal);
 
-        if (tableName == "tb_screen_menu" && details.ContainsKey("screen.id"))
+    public async Task<BaseGeneralResponse> ApproveAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        try
         {
-            return await ApproveScreenMenuAsync(temporary, details);
-        }
+            var temporary = await _context.tb_parameter_sytem_temporary
+                .FromSqlInterpolated($"SELECT * FROM [dbo].[tb_parameter_sytem_temporary] WITH (UPDLOCK, ROWLOCK) WHERE [id] = {id}")
+                .FirstOrDefaultAsync(cancellationToken);
+            if (temporary == null || string.IsNullOrWhiteSpace(temporary.table_name))
+            {
+                return Fail("Pending request not found.");
+            }
 
-        var fields = await GetFieldsAsync(tableName);
+            var fourEyes = await ValidateFourEyesAsync(temporary, cancellationToken);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = string.Equals(Actor, temporary.created_by, StringComparison.OrdinalIgnoreCase);
+            var tableName = NormalizeTable(temporary.table_name);
+            var details = await LoadDetailsAsync(id, cancellationToken);
+            var metadataError = ValidateMetadataValues(tableName, details);
+            if (metadataError != null)
+            {
+                return Fail(metadataError);
+            }
+
+            if (tableName == "__import__")
+            {
+                var importError = ValidateImportTable(Get(details, "__target"));
+                if (importError != null)
+                {
+                    return Fail(importError);
+                }
+            }
+
+            BaseGeneralResponse result;
+            if (string.Equals(tableName, EmailProviderTable, StringComparison.OrdinalIgnoreCase))
+            {
+                result = await ApproveEmailProviderAsync(temporary, details, cancellationToken);
+            }
+            else if (tableName == "__import__" && details.ContainsKey("__import"))
+            {
+                result = await ApproveImportAsync(temporary, details, cancellationToken);
+            }
+            else if (tableName == "tb_screen_menu" && details.ContainsKey("screen.id"))
+            {
+                result = await ApproveScreenMenuAsync(temporary, details, cancellationToken);
+            }
+            else
+            {
+                result = await ApplyGenericParameterAsync(temporary, tableName, details, cancellationToken);
+            }
+
+            if (!result.Success)
+            {
+                return result;
+            }
+
+            await RemoveTemporaryAsync(temporary, cancellationToken);
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await AuditAsync(
+                "ParameterApproval",
+                "APPROVE",
+                $"{tableName} approved ({TypeLabel(temporary.type)}).{SelfAuditSuffix(selfAction)}");
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await LogErrorAsync(ex);
+            await transaction.RollbackAsync(CancellationToken.None);
+            return Fail("Parameter approval failed.");
+        }
+    }
+
+    private async Task<BaseGeneralResponse> ApplyGenericParameterAsync(
+        tb_parameter_sytem_temporary temporary,
+        string tableName,
+        Dictionary<string, string?> details,
+        CancellationToken cancellationToken = default)
+    {
+        var fields = await GetFieldsAsync(tableName, cancellationToken);
         var keyFields = GetKeyFields(fields);
         var keyValues = keyFields.Select(e => Get(details, e.FieldName)).ToList();
         if (keyValues.Any(string.IsNullOrWhiteSpace))
@@ -1047,135 +1468,199 @@ public class ParameterEngineService : IParameterEngineService
             return Fail("Key payload is missing.");
         }
 
-        await using var connection = new SqlConnection(_context.Database.GetConnectionString());
-        await connection.OpenAsync();
-        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-        try
+        var connection = (SqlConnection)_context.Database.GetDbConnection();
+        if (connection.State != ConnectionState.Open)
         {
-            var columns = await GetTableColumnsAsync(connection, transaction, tableName);
-            var now = DateTime.Now;
+            await connection.OpenAsync(cancellationToken);
+        }
 
-            if (temporary.type == Const.ApprovalType.DELETE)
+        var sqlTransaction = (SqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction();
+        var columns = await GetTableColumnsAsync(connection, sqlTransaction, tableName, cancellationToken);
+        var now = DateTime.Now;
+        byte[]? expectedRowVersion = null;
+        var expectedVersionToken = Get(details, "__expected_row_version");
+        if (columns.Contains("row_version") && !string.IsNullOrWhiteSpace(expectedVersionToken))
+        {
+            expectedRowVersion = RowVersionToken.Parse(expectedVersionToken)
+                ?? throw new ConcurrencyConflictException();
+        }
+
+        if (temporary.type == Const.ApprovalType.DELETE)
+        {
+            var where = string.Join(" AND ", keyFields.Select((field, index) => $"{Quote(field.FieldName)} = @k{index}"));
+            if (expectedRowVersion != null)
             {
-                var where = string.Join(" AND ", keyFields.Select((field, index) => $"{Quote(field.FieldName)} = @k{index}"));
-                var command = new SqlCommand { Connection = connection, Transaction = transaction };
-                if (columns.Contains("is_deleted"))
-                {
-                    var sets = new List<string> { "[is_deleted] = 1" };
-                    if (columns.Contains("is_active")) sets.Add("[is_active] = 0");
-                    if (columns.Contains("status_approval")) sets.Add("[status_approval] = @approved");
-                    if (columns.Contains("deleted_by")) sets.Add("[deleted_by] = @actor");
-                    if (columns.Contains("deleted_date")) sets.Add("[deleted_date] = @now");
-                    if (columns.Contains("approved_by")) sets.Add("[approved_by] = @actor");
-                    if (columns.Contains("approved_date")) sets.Add("[approved_date] = @now");
-                    command.CommandText = $"UPDATE [dbo].{Quote(tableName)} SET {string.Join(", ", sets)} WHERE {where}";
-                    command.Parameters.AddWithValue("@approved", Const.StatusApproval.APPROVED);
-                    command.Parameters.AddWithValue("@actor", Actor);
-                    command.Parameters.AddWithValue("@now", now);
-                }
-                else
-                {
-                    command.CommandText = $"DELETE FROM [dbo].{Quote(tableName)} WHERE {where}";
-                }
+                where += " AND [row_version] = @expectedRowVersion";
+            }
 
-                for (var index = 0; index < keyFields.Count; index++)
-                {
-                    command.Parameters.AddWithValue($"@k{index}", ParseParameter(keyValues[index], keyFields[index].FieldType));
-                }
-
-                if (await command.ExecuteNonQueryAsync() == 0)
-                {
-                    return Fail("Parameter not found.");
-                }
+            var command = new SqlCommand { Connection = connection, Transaction = sqlTransaction };
+            if (columns.Contains("is_deleted"))
+            {
+                var deleteSets = new List<string> { "[is_deleted] = 1" };
+                if (columns.Contains("is_active")) deleteSets.Add("[is_active] = 0");
+                if (columns.Contains("status_approval")) deleteSets.Add("[status_approval] = @approved");
+                if (columns.Contains("deleted_by")) deleteSets.Add("[deleted_by] = @actor");
+                if (columns.Contains("deleted_date")) deleteSets.Add("[deleted_date] = @now");
+                if (columns.Contains("approved_by")) deleteSets.Add("[approved_by] = @actor");
+                if (columns.Contains("approved_date")) deleteSets.Add("[approved_date] = @now");
+                command.CommandText = $"UPDATE [dbo].{Quote(tableName)} SET {string.Join(", ", deleteSets)} WHERE {where}";
+                command.Parameters.AddWithValue("@approved", Const.StatusApproval.APPROVED);
+                command.Parameters.AddWithValue("@actor", Actor);
+                command.Parameters.AddWithValue("@now", now);
             }
             else
             {
-                var values = fields.ToDictionary(e => e.FieldName, e => Get(details, e.FieldName), StringComparer.OrdinalIgnoreCase);
-                if (temporary.type == Const.ApprovalType.ADD)
-                {
-                    var insertColumns = new List<string>();
-                    var insertParameters = new List<string>();
-                    var command = new SqlCommand { Connection = connection, Transaction = transaction };
-
-                    foreach (var field in fields.Where(e => columns.Contains(e.FieldName)))
-                    {
-                        insertColumns.Add(Quote(field.FieldName));
-                        insertParameters.Add($"@p{insertColumns.Count - 1}");
-                        var parameter = command.Parameters.AddWithValue($"@p{insertColumns.Count - 1}", ParseParameter(values.GetValueOrDefault(field.FieldName), field.FieldType));
-                        parameter.IsNullable = true;
-                    }
-
-                    AddAuditInsertColumns(columns, command, insertColumns, insertParameters, now);
-                    command.CommandText = $"INSERT INTO [dbo].{Quote(tableName)} ({string.Join(", ", insertColumns)}) VALUES ({string.Join(", ", insertParameters)})";
-                    await command.ExecuteNonQueryAsync();
-                }
-                else
-                {
-                    var sets = new List<string>();
-                    var command = new SqlCommand { Connection = connection, Transaction = transaction };
-                    foreach (var field in fields.Where(e => !e.IsKey && columns.Contains(e.FieldName)))
-                    {
-                        sets.Add($"{Quote(field.FieldName)} = @p{sets.Count}");
-                        var parameter = command.Parameters.AddWithValue($"@p{sets.Count - 1}", ParseParameter(values.GetValueOrDefault(field.FieldName), field.FieldType));
-                        parameter.IsNullable = true;
-                    }
-
-                    AddAuditUpdateColumns(columns, command, sets, now);
-                    var where = string.Join(" AND ", keyFields.Select((field, index) => $"{Quote(field.FieldName)} = @k{index}"));
-                    command.CommandText = $"UPDATE [dbo].{Quote(tableName)} SET {string.Join(", ", sets)} WHERE {where}";
-                    for (var index = 0; index < keyFields.Count; index++)
-                    {
-                        command.Parameters.AddWithValue($"@k{index}", ParseParameter(keyValues[index], keyFields[index].FieldType));
-                    }
-
-                    if (await command.ExecuteNonQueryAsync() == 0)
-                    {
-                        return Fail("Parameter not found.");
-                    }
-                }
+                command.CommandText = $"DELETE FROM [dbo].{Quote(tableName)} WHERE {where}";
             }
 
-            await transaction.CommitAsync();
+            for (var index = 0; index < keyFields.Count; index++)
+            {
+                command.Parameters.AddWithValue($"@k{index}", ParseParameter(keyValues[index], keyFields[index].FieldType));
+            }
 
-            await RemoveTemporaryAsync(temporary);
-            await _context.SaveChangesAsync();
-            await AuditAsync("ParameterApproval", "APPROVE", $"{tableName} approved ({TypeLabel(temporary.type)}).");
+            if (expectedRowVersion != null)
+            {
+                command.Parameters.Add("@expectedRowVersion", SqlDbType.Timestamp).Value = expectedRowVersion;
+            }
+
+            if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
+            {
+                if (expectedRowVersion != null
+                    && await ParameterRowExistsAsync(connection, sqlTransaction, tableName, keyFields, keyValues, cancellationToken))
+                {
+                    throw new ConcurrencyConflictException();
+                }
+
+                return Fail("Parameter not found.");
+            }
+
             return Success("Parameter approval applied.");
+        }
+
+        var values = fields.ToDictionary(e => e.FieldName, e => Get(details, e.FieldName), StringComparer.OrdinalIgnoreCase);
+        if (temporary.type == Const.ApprovalType.ADD)
+        {
+            var insertColumns = new List<string>();
+            var insertParameters = new List<string>();
+            var command = new SqlCommand { Connection = connection, Transaction = sqlTransaction };
+
+            foreach (var field in fields.Where(e => columns.Contains(e.FieldName)))
+            {
+                insertColumns.Add(Quote(field.FieldName));
+                insertParameters.Add($"@p{insertColumns.Count - 1}");
+                var parameter = command.Parameters.AddWithValue($"@p{insertColumns.Count - 1}", ParseParameter(values.GetValueOrDefault(field.FieldName), field.FieldType));
+                parameter.IsNullable = true;
+            }
+
+            AddAuditInsertColumns(columns, command, insertColumns, insertParameters, now);
+            command.CommandText = $"INSERT INTO [dbo].{Quote(tableName)} ({string.Join(", ", insertColumns)}) VALUES ({string.Join(", ", insertParameters)})";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            return Success("Parameter approval applied.");
+        }
+
+        var sets = new List<string>();
+        var updateCommand = new SqlCommand { Connection = connection, Transaction = sqlTransaction };
+        foreach (var field in fields.Where(e => !e.IsKey && columns.Contains(e.FieldName)))
+        {
+            sets.Add($"{Quote(field.FieldName)} = @p{sets.Count}");
+            var parameter = updateCommand.Parameters.AddWithValue($"@p{sets.Count - 1}", ParseParameter(values.GetValueOrDefault(field.FieldName), field.FieldType));
+            parameter.IsNullable = true;
+        }
+
+        AddAuditUpdateColumns(columns, updateCommand, sets, now);
+        var updateWhere = string.Join(" AND ", keyFields.Select((field, index) => $"{Quote(field.FieldName)} = @k{index}"));
+        if (expectedRowVersion != null)
+        {
+            updateWhere += " AND [row_version] = @expectedRowVersion";
+        }
+
+        updateCommand.CommandText = $"UPDATE [dbo].{Quote(tableName)} SET {string.Join(", ", sets)} WHERE {updateWhere}";
+        for (var index = 0; index < keyFields.Count; index++)
+        {
+            updateCommand.Parameters.AddWithValue($"@k{index}", ParseParameter(keyValues[index], keyFields[index].FieldType));
+        }
+        if (expectedRowVersion != null)
+        {
+            updateCommand.Parameters.Add("@expectedRowVersion", SqlDbType.Timestamp).Value = expectedRowVersion;
+        }
+
+        if (await updateCommand.ExecuteNonQueryAsync(cancellationToken) == 0)
+        {
+            if (expectedRowVersion != null
+                && await ParameterRowExistsAsync(connection, sqlTransaction, tableName, keyFields, keyValues, cancellationToken))
+            {
+                throw new ConcurrencyConflictException();
+            }
+
+            return Fail("Parameter not found.");
+        }
+
+        return Success("Parameter approval applied.");
+    }
+
+    public async Task<BaseGeneralResponse> RejectAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var temporary = await _context.tb_parameter_sytem_temporary
+                .FromSqlInterpolated($"SELECT * FROM [dbo].[tb_parameter_sytem_temporary] WITH (UPDLOCK, ROWLOCK) WHERE [id] = {id}")
+                .FirstOrDefaultAsync(cancellationToken);
+            if (temporary == null)
+            {
+                return Fail("Pending request not found.");
+            }
+
+            var fourEyes = await ValidateFourEyesAsync(temporary, cancellationToken);
+            if (fourEyes != null)
+            {
+                return fourEyes;
+            }
+
+            var selfAction = string.Equals(Actor, temporary.created_by, StringComparison.OrdinalIgnoreCase);
+            await RemoveTemporaryAsync(temporary, cancellationToken);
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await AuditAsync(
+                "ParameterApproval",
+                "REJECT",
+                $"{temporary.table_name} rejected ({TypeLabel(temporary.type)}).{SelfAuditSuffix(selfAction)}");
+            return Success("Parameter request rejected.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ConcurrencyConflictException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            await transaction.RollbackAsync();
-            return Fail(ex.Message);
+            await transaction.RollbackAsync(CancellationToken.None);
+            return Fail("Parameter request could not be rejected.");
         }
     }
 
-    public async Task<BaseGeneralResponse> RejectAsync(Guid id)
-    {
-        var temporary = await _context.tb_parameter_sytem_temporary.FirstOrDefaultAsync(e => e.id == id);
-        if (temporary == null)
-        {
-            return Fail("Pending request not found.");
-        }
-
-        await RemoveTemporaryAsync(temporary);
-        await _context.SaveChangesAsync();
-        await AuditAsync("ParameterApproval", "REJECT", $"{temporary.table_name} rejected ({TypeLabel(temporary.type)}).");
-        return Success("Parameter request rejected.");
-    }
-
-    private async Task<List<ParameterFieldDto>> IntrospectFieldsAsync(string tableName)
+    private async Task<List<ParameterFieldDto>> IntrospectFieldsAsync(string tableName, CancellationToken cancellationToken = default)
     {
         await using var connection = new SqlConnection(_context.Database.GetConnectionString());
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
 
         var command = new SqlCommand(
             "SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @table ORDER BY ORDINAL_POSITION", connection);
         command.Parameters.AddWithValue("@table", tableName);
 
         var fields = new List<ParameterFieldDto>();
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             var name = reader.GetString(0);
             var type = MapSqlType(reader.GetString(1));
@@ -1204,13 +1689,13 @@ public class ParameterEngineService : IParameterEngineService
         return fields;
     }
 
-    private async Task<HashSet<string>> GetTableColumnsAsync(SqlConnection connection, SqlTransaction? transaction, string tableName)
+    private async Task<HashSet<string>> GetTableColumnsAsync(SqlConnection connection, SqlTransaction? transaction, string tableName, CancellationToken cancellationToken = default)
     {        var command = new SqlCommand(
             "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @table", connection, transaction);
         command.Parameters.AddWithValue("@table", tableName);
         var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             columns.Add(reader.GetString(0));
         }
@@ -1218,13 +1703,13 @@ public class ParameterEngineService : IParameterEngineService
         return columns;
     }
 
-    private static async Task<bool> HasColumnAsync(SqlConnection connection, string tableName, string columnName)
+    private static async Task<bool> HasColumnAsync(SqlConnection connection, string tableName, string columnName, CancellationToken cancellationToken = default)
     {
         var command = new SqlCommand(
             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @table AND COLUMN_NAME = @column", connection);
         command.Parameters.AddWithValue("@table", tableName);
         command.Parameters.AddWithValue("@column", columnName);
-        return Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture) > 0;
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
     }
 
     private void AddAuditInsertColumns(HashSet<string> columns, SqlCommand command, List<string> insertColumns, List<string> insertParameters, DateTime now)    {
@@ -1274,7 +1759,8 @@ public class ParameterEngineService : IParameterEngineService
 
     private async Task<BaseGeneralResponse> ApproveImportAsync(
         tb_parameter_sytem_temporary temporary,
-        Dictionary<string, string?> details)
+        Dictionary<string, string?> details,
+        CancellationToken cancellationToken = default)
     {
         try
         {
@@ -1301,65 +1787,70 @@ public class ParameterEngineService : IParameterEngineService
                 return Fail("Import staging row/column count mismatch.");
             }
 
-            await using var connection = new SqlConnection(_context.Database.GetConnectionString());
-            await connection.OpenAsync();
-            var knownColumns = await GetTableColumnsAsync(connection, null!, targetTable);
+            var connection = (SqlConnection)_context.Database.GetDbConnection();
+            if (connection.State != ConnectionState.Open)
+            {
+                await connection.OpenAsync(cancellationToken);
+            }
+
+            var sqlTransaction = (SqlTransaction?)_context.Database.CurrentTransaction?.GetDbTransaction();
+            var commandTimeout = Math.Clamp(
+                _configuration.GetValue<int?>("Dynamic:CommandTimeoutSeconds") ?? 120,
+                5,
+                600);
+            var knownColumns = await ImportExecutionHelper.GetTableColumnsAsync(
+                connection,
+                sqlTransaction,
+                targetTable,
+                commandTimeout,
+                cancellationToken);
+            if (knownColumns.Count == 0)
+            {
+                return Fail("Import target table was not found.");
+            }
+
             var unknownColumn = columns.FirstOrDefault(e => !knownColumns.Contains(e));
             if (unknownColumn != null)
             {
                 return Fail($"Target column '{unknownColumn}' was not found in {targetTable}.");
             }
 
-            var columnList = string.Join(", ", columns.Select(e => $"[{e}]"));
-            var parameterList = string.Join(", ", columns.Select((_, index) => $"@p{index}"));
-            var insertSql = $"INSERT INTO [dbo].[{targetTable}] ({columnList}) VALUES ({parameterList})";
-
-            await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
-            try
-            {
-                await using var command = connection.CreateCommand();
-                command.Transaction = transaction;
-                command.CommandText = insertSql;
-                for (var index = 0; index < columns.Count; index++)
-                {
-                    command.Parameters.Add(new SqlParameter($"@p{index}", SqlDbType.NVarChar, -1));
-                }
-
-                foreach (var row in rows)
-                {
-                    for (var index = 0; index < row.Count; index++)
-                    {
-                        command.Parameters[index].Value = (object?)row[index] ?? DBNull.Value;
-                    }
-
-                    await command.ExecuteNonQueryAsync();
-                }
-
-                await transaction.CommitAsync();
-            }
-            catch
-            {
-                await transaction.RollbackAsync();
-                throw;
-            }
-
-            await RemoveTemporaryAsync(temporary);
-            await _context.SaveChangesAsync();
-            await AuditAsync("ParameterApproval", "APPROVE", $"Import {rows.Count} row(s) into {targetTable} approved.");
-            return Success($"{rows.Count} row(s) imported into {targetTable}.");
+            var keyColumns = await ImportExecutionHelper.GetKeyColumnsAsync(
+                connection,
+                sqlTransaction,
+                targetTable,
+                commandTimeout,
+                cancellationToken);
+            var useUpsert = ImportExecutionHelper.ShouldUseUpsert(keyColumns, columns);
+            var imported = await ImportExecutionHelper.ExecuteRowsAsync(
+                connection,
+                sqlTransaction,
+                targetTable,
+                columns,
+                rows,
+                keyColumns,
+                useUpsert,
+                commandTimeout,
+                cancellationToken);
+            return Success($"{imported} row(s) imported into {targetTable}.");
+        }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            await LogErrorAsync(ex);
+            return Fail("Import contains duplicate key data.");
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail($"Import approval failed: {ex.Message}");
+            return Fail("Import approval failed.");
         }
     }
 
     private async Task<BaseGeneralResponse> ApproveScreenMenuAsync(
         tb_parameter_sytem_temporary temporary,
-        Dictionary<string, string?> details)
+        Dictionary<string, string?> details,
+        CancellationToken cancellationToken = default)
     {
-        await using var transaction = await _context.Database.BeginTransactionAsync();
         try
         {
             var now = DateTime.Now;
@@ -1374,7 +1865,7 @@ public class ParameterEngineService : IParameterEngineService
             if (!string.IsNullOrWhiteSpace(childId))
             {
                 var child = await _context.tb_screen_menu_child
-                    .FirstOrDefaultAsync(e => e.screen_menu_child_id == childId);
+                    .FirstOrDefaultAsync(e => e.screen_menu_child_id == childId, cancellationToken);
                 if (child == null)
                 {
                     child = new tb_screen_menu_child
@@ -1383,7 +1874,7 @@ public class ParameterEngineService : IParameterEngineService
                         createdBy = temporary.created_by,
                         createdDate = temporary.created_date,
                     };
-                    await _context.tb_screen_menu_child.AddAsync(child);
+                    await _context.tb_screen_menu_child.AddAsync(child, cancellationToken);
                 }
 
                 child.description = Get(details, "child.description");
@@ -1405,7 +1896,7 @@ public class ParameterEngineService : IParameterEngineService
             if (!string.IsNullOrWhiteSpace(importId))
             {
                 var import = await _context.tb_screen_menu_import_excel_process
-                    .FirstOrDefaultAsync(e => e.screen_menu_import_excel_process_id == importId);
+                    .FirstOrDefaultAsync(e => e.screen_menu_import_excel_process_id == importId, cancellationToken);
                 if (import == null)
                 {
                     import = new tb_screen_menu_import_excel_process
@@ -1414,7 +1905,7 @@ public class ParameterEngineService : IParameterEngineService
                         createdBy = temporary.created_by,
                         createdDate = temporary.created_date,
                     };
-                    await _context.tb_screen_menu_import_excel_process.AddAsync(import);
+                    await _context.tb_screen_menu_import_excel_process.AddAsync(import, cancellationToken);
                 }
 
                 import.description = Get(details, "import.description");
@@ -1427,7 +1918,14 @@ public class ParameterEngineService : IParameterEngineService
                 import.modifiedDate = now;
             }
 
-            var screen = await _context.tb_screen_menu.FirstOrDefaultAsync(e => e.id == screenId);
+            var screen = await _context.tb_screen_menu.FirstOrDefaultAsync(e => e.id == screenId, cancellationToken);
+            var expectedVersion = Get(details, "__expected_row_version");
+            if (!string.IsNullOrWhiteSpace(expectedVersion)
+                && (screen == null || !RowVersionToken.Matches(screen.row_version, expectedVersion)))
+            {
+                throw new ConcurrencyConflictException();
+            }
+
             if (screen == null)
             {
                 screen = new tb_screen_menu
@@ -1436,7 +1934,7 @@ public class ParameterEngineService : IParameterEngineService
                     createdBy = temporary.created_by,
                     createdDate = temporary.created_date,
                 };
-                await _context.tb_screen_menu.AddAsync(screen);
+                await _context.tb_screen_menu.AddAsync(screen, cancellationToken);
             }
 
             screen.description = Get(details, "screen.description");
@@ -1467,24 +1965,27 @@ public class ParameterEngineService : IParameterEngineService
             screen.modifiedBy = temporary.created_by;
             screen.modifiedDate = temporary.created_date;
 
-            await RemoveTemporaryAsync(temporary);
-            await _context.SaveChangesAsync();
-            await transaction.CommitAsync();
-            await AuditAsync("ParameterApproval", "APPROVE", $"Screen menu {screenId} approved with child/import.");
             return Success("Screen menu approval applied.");
+        }
+        catch (ConcurrencyConflictException)
+        {
+            throw;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            await transaction.RollbackAsync();
-            return Fail(ex.Message);
+            return Fail("Unable to process parameter request.");
         }
     }
 
     private static bool ParseBool(string? value)
         => value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
 
-    private async Task<bool> HasPendingAsync(string tableName, string key)
+    private async Task<bool> HasPendingAsync(string tableName, string key, CancellationToken cancellationToken = default)
         => await (from temporary in _context.tb_parameter_sytem_temporary
                   join detail in _context.tb_parameter_sytem_temporary_detail
                       on temporary.id equals detail.tb_parameter_sytem_temporary_id
@@ -1494,14 +1995,14 @@ public class ParameterEngineService : IParameterEngineService
                             || temporary.type == Const.ApprovalType.DELETE)
                         && detail.column_name == "__key"
                         && detail.value == key
-                  select temporary.id).AnyAsync();
+                  select temporary.id).AnyAsync(cancellationToken);
 
-    private async Task<Dictionary<Guid, Dictionary<string, string?>>> LoadDetailsAsync(IEnumerable<Guid> ids)
+    private async Task<Dictionary<Guid, Dictionary<string, string?>>> LoadDetailsAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken = default)
     {
         var idList = ids.ToList();
         var rows = await _context.tb_parameter_sytem_temporary_detail
             .Where(e => idList.Contains(e.tb_parameter_sytem_temporary_id))
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return rows
             .GroupBy(e => e.tb_parameter_sytem_temporary_id)
@@ -1510,19 +2011,19 @@ public class ParameterEngineService : IParameterEngineService
                 e => e.ToDictionary(x => x.column_name, x => x.value, StringComparer.OrdinalIgnoreCase));
     }
 
-    private async Task<Dictionary<string, string?>> LoadDetailsAsync(Guid id)
+    private async Task<Dictionary<string, string?>> LoadDetailsAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var rows = await _context.tb_parameter_sytem_temporary_detail
             .Where(e => e.tb_parameter_sytem_temporary_id == id)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
         return rows.ToDictionary(e => e.column_name, e => e.value, StringComparer.OrdinalIgnoreCase);
     }
 
-    private async Task RemoveTemporaryAsync(tb_parameter_sytem_temporary temporary)
+    private async Task RemoveTemporaryAsync(tb_parameter_sytem_temporary temporary, CancellationToken cancellationToken = default)
     {
         var details = await _context.tb_parameter_sytem_temporary_detail
             .Where(e => e.tb_parameter_sytem_temporary_id == temporary.id)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
         _context.tb_parameter_sytem_temporary_detail.RemoveRange(details);
         _context.tb_parameter_sytem_temporary.Remove(temporary);
     }
@@ -1545,6 +2046,27 @@ public class ParameterEngineService : IParameterEngineService
         {
             // Auditing must not block an approved transaction.
         }
+    }
+
+    private async Task<bool> ParameterRowExistsAsync(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        string tableName,
+        List<ParameterFieldDto> keyFields,
+        List<string?> keyValues,
+        CancellationToken cancellationToken)
+    {
+        var where = string.Join(" AND ", keyFields.Select((field, index) => $"{Quote(field.FieldName)} = @k{index}"));
+        await using var command = new SqlCommand(
+            $"SELECT COUNT(*) FROM [dbo].{Quote(tableName)} WHERE {where}",
+            connection,
+            transaction);
+        for (var index = 0; index < keyFields.Count; index++)
+        {
+            command.Parameters.AddWithValue($"@k{index}", ParseParameter(keyValues[index], keyFields[index].FieldType));
+        }
+
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0;
     }
 
     private static string NormalizeTable(string tableName)
@@ -1631,6 +2153,9 @@ public class ParameterEngineService : IParameterEngineService
 
     private static string? Get(Dictionary<string, string?> values, string key)
         => values.TryGetValue(key, out var value) ? value : null;
+
+    private static string SelfAuditSuffix(bool selfAction)
+        => selfAction ? " Self-approved/rejected by superadmin." : string.Empty;
 
     private static bool IsAuditDetail(string column) => column is
         "approval_type_id" or "approved_by" or "approved_date"

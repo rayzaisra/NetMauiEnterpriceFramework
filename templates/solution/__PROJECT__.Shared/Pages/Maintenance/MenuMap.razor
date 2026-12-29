@@ -99,6 +99,7 @@
     private List<MenuTreeItemDto>? _allMenus;
     private MenuTreeItemDto? _filteredTree;
     private HashSet<long> _selectedIds = new();
+    private string? _mapVersion;
     private string? _groupId;
     private string? _selectedGroupName;
     private string? _selectedModuleUnique;
@@ -117,6 +118,7 @@
         _selectedGroupName = _groups.FirstOrDefault(g => g.Value == _groupId)?.Text;
         _selectedModuleUnique = null;
         _selectedIds.Clear();
+        _mapVersion = null;
         _filteredTree = null;
 
         if (string.IsNullOrWhiteSpace(_groupId))
@@ -124,8 +126,9 @@
             return;
         }
 
-        var assigned = await SettingApi.GetAssignedMenusAsync(_groupId);
-        _selectedIds = assigned.ToHashSet();
+        var map = await SettingApi.GetMenuMapAsync(_groupId);
+        _selectedIds = map.MenuIds.ToHashSet();
+        _mapVersion = map.RowVersion;
 
         var firstRoot = _allMenus?.FirstOrDefault(m => m.ParentLevelId == "A");
         if (firstRoot != null)
@@ -179,6 +182,7 @@
         {
             var result = await SettingApi.SaveMenuMapAsync(new MenuMapDto
             {
+                RowVersion = _mapVersion,
                 GroupId = _groupId,
                 MenuIds = _selectedIds.ToList(),
             });

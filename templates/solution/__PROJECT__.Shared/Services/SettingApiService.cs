@@ -113,6 +113,24 @@ public class SettingApiService
     public async Task<List<long>> GetAssignedMenusAsync(string groupId)
         => await _api.GetFromJsonAsync<List<long>>($"api/menu/assigned/{Uri.EscapeDataString(groupId)}", unwrap: true) ?? new List<long>();
 
+    public async Task<MenuMapDto> GetMenuMapAsync(string groupId)
+    {
+        using var response = await _api.GetAsync($"api/menu/assigned/{Uri.EscapeDataString(groupId)}");
+        if (!response.IsSuccessStatusCode)
+        {
+            return new MenuMapDto { GroupId = groupId };
+        }
+
+        var wrapper = await response.Content.ReadFromJsonAsync<ApiResponse<List<long>>>();
+        var etag = response.Headers.ETag?.Tag;
+        return new MenuMapDto
+        {
+            GroupId = groupId,
+            MenuIds = wrapper?.Data ?? new List<long>(),
+            RowVersion = string.IsNullOrWhiteSpace(etag) ? null : etag.Trim().Trim('"'),
+        };
+    }
+
     public async Task<BaseGeneralResponse> SaveMenuMapAsync(MenuMapDto dto)
         => await ReadAsync(await _api.PostAsync("api/menu/save-map", dto));
 

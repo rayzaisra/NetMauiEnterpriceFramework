@@ -1,9 +1,11 @@
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Group;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
 using __PROJECT__.Domain.Entities;
 using __PROJECT__.Domain.Enums;
+using __PROJECT__.Infrastructure.Data;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -47,10 +49,16 @@ public class GroupManagementService : IGroupManagementService
     {
         try
         {
-            dto.GroupId = dto.GroupId.Trim();
-            if (string.IsNullOrWhiteSpace(dto.GroupId))
+            dto.GroupId = (dto.GroupId ?? string.Empty).Trim();
+            if (!InputValidation.IsValidIdentifier(dto.GroupId, 100))
             {
-                return Fail("Group ID is required.");
+                return Fail("Group ID is required and may contain only letters, numbers, dot, underscore, and hyphen.");
+            }
+
+            if (string.IsNullOrWhiteSpace(dto.GroupName)
+                || !InputValidation.IsReasonableText(dto.GroupName, 100))
+            {
+                return Fail("Group name is required and must be 100 characters or fewer.");
             }
 
             if (await _unitOfWork.UmGroupApp.ExistsAnyAsync(dto.GroupId))
@@ -79,10 +87,14 @@ public class GroupManagementService : IGroupManagementService
             await _unitOfWork.SaveChangesAsync();
             return Success("Group creation request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Group already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process group request.");
         }
     }
 
@@ -94,6 +106,13 @@ public class GroupManagementService : IGroupManagementService
             if (group == null)
             {
                 return Fail("Group not found.");
+            }
+
+            if (!InputValidation.IsValidIdentifier(groupId, 100)
+                || string.IsNullOrWhiteSpace(dto.GroupName)
+                || !InputValidation.IsReasonableText(dto.GroupName, 100))
+            {
+                return Fail("Group name is required and must be 100 characters or fewer.");
             }
 
             if (await _unitOfWork.TempGroupAppPending.ExistsAsync(groupId))
@@ -117,10 +136,14 @@ public class GroupManagementService : IGroupManagementService
             await _unitOfWork.SaveChangesAsync();
             return Success("Group update request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Group already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process group request.");
         }
     }
 
@@ -165,10 +188,14 @@ public class GroupManagementService : IGroupManagementService
             await _unitOfWork.SaveChangesAsync();
             return Success("Group deletion request sent for approval.");
         }
+        catch (Exception ex) when (DbExceptionHelper.IsUniqueViolation(ex))
+        {
+            return Fail("Group already has a pending request.");
+        }
         catch (Exception ex)
         {
             await LogErrorAsync(ex);
-            return Fail(ex.Message);
+            return Fail("Unable to process group request.");
         }
     }
 

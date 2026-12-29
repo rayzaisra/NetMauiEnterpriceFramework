@@ -1,9 +1,19 @@
+using System.ComponentModel.DataAnnotations;
+
+using __PROJECT__.Application.Common;
+
 namespace __PROJECT__.Application.DTOs.Auth;
 
 public class LoginRequestDto
 {
+    [Required]
+    [StringLength(100)]
     public string UserId { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(200)]
     public string Password { get; set; } = string.Empty;
+
     public bool RememberMe { get; set; }
 }
 
@@ -22,39 +32,73 @@ public class LoginResponseDto
 
 public class FirstLoginPasswordDto
 {
+    [Required]
+    [StringLength(100)]
     public string UserId { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(200)]
     public string CurrentPassword { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(200)]
     public string NewPassword { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(200)]
     public string ConfirmNewPassword { get; set; } = string.Empty;
 }
 
 public class RefreshTokenRequestDto
 {
+    [Required]
+    [StringLength(500)]
     public string RefreshToken { get; set; } = string.Empty;
 }
 
 public class LogoutRequestDto
 {
+    [StringLength(500)]
     public string? RefreshToken { get; set; }
 }
 
 public class ChangePasswordDto
 {
+    [Required]
+    [StringLength(200)]
     public string CurrentPassword { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(200)]
     public string NewPassword { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(200)]
     public string ConfirmNewPassword { get; set; } = string.Empty;
 }
 
 public class UpdateProfileDto
 {
+    [StringLength(128)]
+    public string? RowVersion { get; set; }
+
+    [StringLength(100)]
     public string? FullName { get; set; }
+
+    [OptionalEmailAddress]
+    [StringLength(100)]
     public string? Email { get; set; }
+
+    [StringLength(20)]
     public string? PhoneNumber { get; set; }
+
+    [StringLength(50)]
     public string? GenderId { get; set; }
 }
 
 public class UserResponseDto
 {
+    public string? RowVersion { get; set; }
     public string UserId { get; set; } = string.Empty;
     public string UserName { get; set; } = string.Empty;
     public string? FullName { get; set; }

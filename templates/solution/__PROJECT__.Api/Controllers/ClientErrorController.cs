@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
+using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.Interfaces;
 
@@ -31,7 +32,7 @@ public partial class ClientErrorController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.Message))
         {
-            return BadRequest(new { message = "Message is required." });
+            return BadRequest(ApiResponseFactory.Error<string>("Message is required."));
         }
 
         var source = SanitizeText(request.Source, MaxSourceLength);
@@ -56,7 +57,7 @@ public partial class ClientErrorController : ControllerBase
             $"{detail}{Environment.NewLine}Platform: {platform}{Environment.NewLine}{stack}");
 
         await _errorLog.LogAsync(source, "ERROR", exception, actor);
-        return Ok(new { success = true });
+        return Ok(ApiResponseFactory.Success("Client error logged."));
     }
 
     private static string SanitizeText(string? value, int maxLength)
@@ -83,12 +84,11 @@ public partial class ClientErrorController : ControllerBase
 
         var redacted = JwtRegex().Replace(value, "[REDACTED_JWT]");
         redacted = BearerTokenRegex().Replace(redacted, "Bearer [REDACTED]");
-        redacted = SecretValueRegex().Replace(redacted, "$1=[REDACTED]");
+        redacted = SecretValueRegex().Replace(redacted, "$1[REDACTED]");
         return redacted;
     }
 
-    [GeneratedRegex(
-        @"(?i)\b(password|passwd|pwd|token|refresh_token|access_token|secret|client_secret|authorization|api[_-]?key)\b\s*[:=]\s*[^\s,;]+")]
+    [GeneratedRegex(@"(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|authorization|api[_-]?key|connectionstring|connection_string|configuration_json)[A-Za-z0-9_.-]*""?\s*[:=]\s*)(?:\{[^{}]*\}|""(?:[^""\\]|\\.)*""|'(?:[^'\\]|\\.)*'|[^\s,;]+)")]
     private static partial Regex SecretValueRegex();
 
     [GeneratedRegex(@"(?i)\bBearer\s+[A-Za-z0-9._\-]+")]

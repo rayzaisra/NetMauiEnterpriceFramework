@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 using __PROJECT__.Api.Authorization;
+using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
@@ -28,68 +29,68 @@ public class ParameterController : ControllerBase
     [HttpGet("systems")]
     [HttpGet("cards")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-MKR", "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetSystems()
+    public async Task<IActionResult> GetSystems(CancellationToken cancellationToken)
     {
-        var cards = await _parameterService.GetCardsAsync();
+        var cards = await _parameterService.GetCardsAsync(cancellationToken);
         return Ok(ApiResponseFactory.Success(cards, "Parameter systems retrieved successfully"));
     }
 
     [HttpGet("{tableName}/fields")]
     [HttpGet("fields/{tableName}")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-MKR", "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetFields(string tableName)
+    public async Task<IActionResult> GetFields(string tableName, CancellationToken cancellationToken)
     {
         try
         {
-            var fields = await _parameterService.GetFieldsAsync(tableName);
+            var fields = await _parameterService.GetFieldsAsync(tableName, cancellationToken);
             return Ok(ApiResponseFactory.Success(fields, "Parameter fields retrieved successfully"));
         }
         catch (InvalidOperationException ex)
         {
             await _errorLog.LogAsync("Parameter", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<List<ParameterFieldDto>>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<List<ParameterFieldDto>>("Invalid parameter request."));
         }
     }
 
     [HttpGet("{tableName}/options")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-MKR", "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetOptions(string tableName)
+    public async Task<IActionResult> GetOptions(string tableName, CancellationToken cancellationToken)
     {
         try
         {
-            var options = await _parameterService.GetOptionsAsync(tableName);
+            var options = await _parameterService.GetOptionsAsync(tableName, cancellationToken);
             return Ok(ApiResponseFactory.Success(options, "Parameter options retrieved successfully"));
         }
         catch (InvalidOperationException ex)
         {
             await _errorLog.LogAsync("Parameter", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<Dictionary<string, List<DropdownItemDto>>>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<Dictionary<string, List<DropdownItemDto>>>("Invalid parameter request."));
         }
     }
 
     [HttpPost("approval-list/{tableName}")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetApprovalRows(string tableName, [FromBody] DataTableRequestDto request)
+    public async Task<IActionResult> GetApprovalRows(string tableName, [FromBody] DataTableRequestDto request, CancellationToken cancellationToken)
     {
         try
         {
-            var result = await _parameterService.GetApprovalRowsAsync(tableName, request);
+            var result = await _parameterService.GetApprovalRowsAsync(tableName, request, cancellationToken);
             return Ok(ApiResponseFactory.Page(result.Data, request, result.TotalCount, "Parameter approvals retrieved successfully"));
         }
         catch (InvalidOperationException ex)
         {
             await _errorLog.LogAsync("Parameter", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<PaginatedResponse<ParameterApprovalRowDto>>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<PaginatedResponse<ParameterApprovalRowDto>>("Invalid parameter request."));
         }
     }
 
     [HttpPost("{tableName}/list")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-MKR", "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetList(string tableName, [FromBody] DataTableRequestDto request)
+    public async Task<IActionResult> GetList(string tableName, [FromBody] DataTableRequestDto request, CancellationToken cancellationToken)
     {
         try
         {
-            var result = await _parameterService.GetListAsync(tableName, request);
+            var result = await _parameterService.GetListAsync(tableName, request, cancellationToken);
             return Ok(new ParameterListResponseDto
             {
                 Success = true,
@@ -109,43 +110,65 @@ public class ParameterController : ControllerBase
         catch (InvalidOperationException ex)
         {
             await _errorLog.LogAsync("Parameter", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<ParameterListResponseDto>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<ParameterListResponseDto>("Invalid parameter request."));
         }
     }
 
     [HttpGet("{tableName}/detail")]
     [RequireMenuAccess(PermissionAction.ViewDetail, "MNT-PARAM-MKR", "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetDetail(string tableName, [FromQuery] string? key)
+    public async Task<IActionResult> GetDetail(string tableName, [FromQuery] string? key, CancellationToken cancellationToken)
     {
         try
         {
-            var row = await _parameterService.GetAsync(tableName, key);
-            return row == null
-                ? NotFound(ApiResponseFactory.NotFound<Dictionary<string, string>>("Parameter not found."))
-                : Ok(ApiResponseFactory.Success(row, "Parameter retrieved successfully"));
+            var row = await _parameterService.GetAsync(tableName, key, cancellationToken);
+            if (row == null)
+            {
+                return NotFound(ApiResponseFactory.NotFound<Dictionary<string, string>>("Parameter not found."));
+            }
+
+            if (row.TryGetValue("__row_version", out var rowVersion))
+            {
+                var etag = RowVersionToken.FormatETag(rowVersion);
+                if (etag != null)
+                {
+                    Response.Headers.ETag = etag;
+                }
+            }
+
+            return Ok(ApiResponseFactory.Success(row, "Parameter retrieved successfully"));
         }
         catch (InvalidOperationException ex)
         {
             await _errorLog.LogAsync("Parameter", "ERROR", ex);
-            return BadRequest(ApiResponseFactory.Error<Dictionary<string, string>>(ex.Message));
+            return BadRequest(ApiResponseFactory.Error<Dictionary<string, string>>("Invalid parameter request."));
         }
     }
 
     [HttpPost("save")]
     [RequireMenuAccess(PermissionAction.AddEdit, "MNT-PARAM-MKR")]
-    public async Task<IActionResult> Save([FromBody] ParameterSaveRequestDto request)
-        => ToActionResult(await _parameterService.SaveAsync(request));
+    [Idempotent]
+    public async Task<IActionResult> Save([FromBody] ParameterSaveRequestDto request, CancellationToken cancellationToken)
+    {
+        var ifMatch = RowVersionToken.FromIfMatch(Request.Headers.IfMatch.ToString());
+        if (ifMatch != null)
+        {
+            request.RowVersion = ifMatch;
+        }
+
+        return ToActionResult(await _parameterService.SaveAsync(request, cancellationToken));
+    }
 
     [HttpDelete("{tableName}")]
     [RequireMenuAccess(PermissionAction.Delete, "MNT-PARAM-MKR")]
-    public async Task<IActionResult> Delete(string tableName, [FromQuery] string? key)
-        => ToActionResult(await _parameterService.DeleteAsync(tableName, key));
+    [Idempotent]
+    public async Task<IActionResult> Delete(string tableName, [FromQuery] string? key, CancellationToken cancellationToken)
+        => ToActionResult(await _parameterService.DeleteAsync(tableName, key, cancellationToken));
 
     [HttpPost("pending/list")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-PARAM-APR")]
-    public async Task<IActionResult> GetPending([FromBody] ParameterPendingRequestDto request)
+    public async Task<IActionResult> GetPending([FromBody] ParameterPendingRequestDto request, CancellationToken cancellationToken)
     {
-        var result = await _parameterService.GetPendingAsync(request);
+        var result = await _parameterService.GetPendingAsync(request, cancellationToken);
         var pageRequest = new DataTableRequestDto
         {
             PageNumber = request.PageNumber,
@@ -159,13 +182,15 @@ public class ParameterController : ControllerBase
 
     [HttpPost("pending/{id:guid}/approve")]
     [RequireMenuAccess(PermissionAction.Approve, "MNT-PARAM-APR")]
-    public async Task<IActionResult> Approve(Guid id)
-        => ToActionResult(await _parameterService.ApproveAsync(id));
+    [Idempotent]
+    public async Task<IActionResult> Approve(Guid id, CancellationToken cancellationToken)
+        => ToActionResult(await _parameterService.ApproveAsync(id, cancellationToken));
 
     [HttpPost("pending/{id:guid}/reject")]
     [RequireMenuAccess(PermissionAction.Reject, "MNT-PARAM-APR")]
-    public async Task<IActionResult> Reject(Guid id)
-        => ToActionResult(await _parameterService.RejectAsync(id));
+    [Idempotent]
+    public async Task<IActionResult> Reject(Guid id, CancellationToken cancellationToken)
+        => ToActionResult(await _parameterService.RejectAsync(id, cancellationToken));
 
     private IActionResult ToActionResult(BaseGeneralResponse result)
     {

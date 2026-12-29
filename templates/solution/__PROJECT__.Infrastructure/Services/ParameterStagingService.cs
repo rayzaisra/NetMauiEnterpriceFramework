@@ -1,5 +1,7 @@
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Entities;
+using __PROJECT__.Domain.Enums;
 
 namespace __PROJECT__.Infrastructure.Services;
 
@@ -19,6 +21,14 @@ public class ParameterStagingService : IParameterStagingService
         var id = Guid.NewGuid();
         var now = DateTime.Now;
         var actor = _currentUser.UserId ?? "system";
+        var keyValue = tableName switch
+        {
+            "um_user_group" => values.GetValueOrDefault("user_id"),
+            "um_menu" => type == Const.ApprovalType.ADD
+                ? values.GetValueOrDefault("menu_unique")
+                : values.GetValueOrDefault("id"),
+            _ => values.GetValueOrDefault("__key") ?? values.GetValueOrDefault("id"),
+        };
 
         var temporary = new tb_parameter_sytem_temporary
         {
@@ -27,6 +37,10 @@ public class ParameterStagingService : IParameterStagingService
             type = type,
             created_by = actor,
             created_date = now,
+            key_value = StagingKey.Truncate(keyValue),
+            key_hash = string.IsNullOrWhiteSpace(keyValue)
+                ? null
+                : StagingKey.ComputeHash(tableName, keyValue),
         };
 
         var details = values.Select(pair => new tb_parameter_sytem_temporary_detail
