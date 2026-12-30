@@ -382,3 +382,14 @@ Use-case service responsibilities:
 Do not replace this with `IRepository<TEntity>` everywhere. A small internal
 generic base in Infrastructure may be acceptable, but the public contract must
 remain specific and intentional.
+
+## Security tables (T-18..T-23)
+
+- `tb_login_2fa_challenge`: 2FA challenge hash and OTP hash (never raw OTP).
+- `um_user_browser_session`: active browser binding (`is_active`, `browser_id`,
+  `session_id`); filtered unique index on active `browser_id`.
+- `um_user_webauthn_credential` + `um_user_webauthn_challenge`: passkey step-up
+  credentials and single-use challenge/grant hash.
+- Audit details exclude secret-bearing columns (`challenge`, `otp`,
+  `public_key`, `credential_id`, `options_json`, outbox bodies, passwords,
+  tokens, secrets).

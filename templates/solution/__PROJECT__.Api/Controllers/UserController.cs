@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 
 using __PROJECT__.Api.Authorization;
 using __PROJECT__.Api.Filters;
@@ -20,12 +22,21 @@ public class UserController : ControllerBase
     private readonly IUserManagementService _userService;
     private readonly IAdminOneTimeLinkService _oneTimeLinkService;
     private readonly IPermissionService _permissionService;
+    private readonly IWebHostEnvironment _environment;
+    private readonly IConfiguration _configuration;
 
-    public UserController(IUserManagementService userService, IAdminOneTimeLinkService oneTimeLinkService, IPermissionService permissionService)
+    public UserController(
+        IUserManagementService userService,
+        IAdminOneTimeLinkService oneTimeLinkService,
+        IPermissionService permissionService,
+        IWebHostEnvironment environment,
+        IConfiguration configuration)
     {
         _userService = userService;
         _oneTimeLinkService = oneTimeLinkService;
         _permissionService = permissionService;
+        _environment = environment;
+        _configuration = configuration;
     }
 
     [HttpPost("list")]
@@ -103,20 +114,21 @@ public class UserController : ControllerBase
         => ToActionResult(await _userService.ResetPasswordAsync(dto.UserId, dto.NewPassword ?? string.Empty));
 
     [HttpPost("{userId}/one-time-link")]
-    [RequireMenuAccess(PermissionAction.ResetPassword, "MNT-USER-FLAG")]
     [RequirePasskeyStepUp("user.one_time_link")]
-    [Idempotent]
     public async Task<IActionResult> GenerateOneTimeLink(string userId, [FromBody] GenerateOneTimeLinkRequestDto request, CancellationToken cancellationToken)
     {
         var actorId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "system";
         var purpose = (request.Purpose ?? string.Empty).Trim().ToUpperInvariant();
-        if (purpose == "ACTIVATE")
+
+        var allowed = purpose switch
         {
-            var canAddEdit = await _permissionService.HasAccessAsync(PermissionAction.AddEdit, "MNT-USER-LST");
-            if (!canAddEdit)
-            {
-                return Forbid();
-            }
+            "RESET" => await _permissionService.HasAccessAsync(PermissionAction.ResetPassword, "MNT-USER-FLAG"),
+            "ACTIVATE" => await _permissionService.HasAccessAsync(PermissionAction.AddEdit, "MNT-USER-LST"),
+            _ => false,
+        };
+        if (!allowed)
+        {
+            return Forbid();
         }
 
         var result = await _oneTimeLinkService.GenerateAsync(
@@ -132,18 +144,44 @@ public class UserController : ControllerBase
     private string? ResolveWebBaseUrl()
     {
         var origin = Request.Headers.Origin.ToString();
-        if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        if (IsAllowedWebOrigin(origin) && Uri.TryCreate(origin, UriKind.Absolute, out var uri))
         {
             return $"{uri.Scheme}://{uri.Authority}";
         }
 
         var referer = Request.Headers.Referer.ToString();
-        if (Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+        if (Uri.TryCreate(referer, UriKind.Absolute, out var refererUri))
         {
-            return $"{refUri.Scheme}://{refUri.Authority}";
+            var originFromReferer = $"{refererUri.Scheme}://{refererUri.Authority}";
+            if (IsAllowedWebOrigin(originFromReferer))
+            {
+                return originFromReferer;
+            }
         }
 
         return null;
+    }
+
+    private bool IsAllowedWebOrigin(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return false;
+        }
+
+        if (_environment.IsDevelopment()
+            && (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                || uri.Host.Equals("::1", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        var allowedOrigins = _configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? Array.Empty<string>();
+        return allowedOrigins.Any(allowed =>
+            Uri.TryCreate(allowed, UriKind.Absolute, out var allowedUri)
+            && string.Equals(allowedUri.GetLeftPart(UriPartial.Authority), uri.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase));
     }
 
     private IActionResult ToActionResult(BaseGeneralResponse result)

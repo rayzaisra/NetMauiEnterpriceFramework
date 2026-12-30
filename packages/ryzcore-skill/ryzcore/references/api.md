@@ -242,3 +242,21 @@ Startup fails fast when `Encryption:PassPhrase` is missing/short, when
 `Seed:Enabled=true` without `Seed:AdminPassword`, when `ReverseProxy:Enabled=true`
 without a trusted proxy/network allowlist, or when production CORS origins are
 empty/invalid. Keep `AllowedHosts` specific rather than `*`.
+
+## Security hardening (T-18..T-28)
+
+- 2FA email: `POST /api/auth/2fa/verify` + `/2fa/resend`, optional via
+  `LOGIN2FA` / `ADM2FA`; no tokens/session before OTP verify; never store or log
+  raw OTP/challenge token.
+- Browser binding: signed `BrowserBinding:SigningKey` cookie/header
+  (`ryzcore_browser_id` / `X-Browser-Id`) with `um_user_browser_session`;
+  different account on same browser is rejected until logout.
+- Admin passkey step-up: `PasskeyController` (role `00`), critical actions use
+  `[RequirePasskeyStepUp]` + `X-Passkey-StepUp` one-time grant (2 minutes).
+- One-time admin link: `POST /api/user/{id}/one-time-link` returns raw link once
+  (RESET/ACTIVATE, `TSHOWMIN`); do not wrap in `[Idempotent]` and never store raw
+  token in DB/log/notification.
+- Outbound URL/SMTP guard (`OutboundUrlGuard`) blocks private/link-local/metadata
+  targets; SMTP ports limited to 25/465/587/2525.
+- Security alerts: background worker reads activity/audit/outbox and notifies
+  admins (`SecurityAlerts` config).

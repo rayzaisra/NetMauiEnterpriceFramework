@@ -32,7 +32,6 @@ jobs:
 
       - name: npm audit (prod)
         run: npm audit --omit=dev --audit-level=high
-        continue-on-error: true
 
       - name: Build template API
         run: dotnet build templates/solution/__PROJECT__.Api/__PROJECT__.Api.csproj -c Release --nologo

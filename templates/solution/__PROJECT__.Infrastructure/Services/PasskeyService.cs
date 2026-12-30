@@ -89,18 +89,18 @@ public class PasskeyService : IPasskeyService
         _ = await GetAdminUserAsync(userId, cancellationToken);
         if (!Guid.TryParse(request.ChallengeId, out var challengeId))
         {
-            throw new InvalidOperationException("Invalid passkey challenge.");
+            throw new PasskeyValidationException("Invalid passkey challenge.");
         }
 
         var challenge = await _unitOfWork.WebauthnChallenges.GetByIdAsync(challengeId, cancellationToken);
         if (challenge == null || challenge.user_id != userId || challenge.purpose != RegisterPurpose || challenge.used_at != null || challenge.expires_at <= DateTime.UtcNow)
         {
-            throw new InvalidOperationException("Passkey challenge is invalid or expired.");
+            throw new PasskeyValidationException("Passkey challenge is invalid or expired.");
         }
 
         var options = CredentialCreateOptions.FromJson(challenge.options_json);
         var attestation = JsonSerializer.Deserialize<AuthenticatorAttestationRawResponse>(request.AttestationJson)
-            ?? throw new InvalidOperationException("Invalid passkey attestation.");
+            ?? throw new PasskeyValidationException("Invalid passkey attestation.");
 
         var credential = await _fido2.MakeNewCredentialAsync(new MakeNewCredentialParams
         {
@@ -178,7 +178,7 @@ public class PasskeyService : IPasskeyService
         var credentials = await _unitOfWork.WebauthnCredentials.GetActiveByUserIdAsync(userId, cancellationToken);
         if (credentials.Count == 0)
         {
-            throw new InvalidOperationException("No active passkey is registered for this admin account.");
+            throw new PasskeyValidationException("No active passkey is registered for this admin account.");
         }
 
         var allowed = credentials.Select(c => new PublicKeyCredentialDescriptor(c.credential_id)).ToList();
@@ -216,25 +216,25 @@ public class PasskeyService : IPasskeyService
         _ = await GetAdminUserAsync(userId, cancellationToken);
         if (!Guid.TryParse(request.ChallengeId, out var challengeId))
         {
-            throw new InvalidOperationException("Invalid passkey challenge.");
+            throw new PasskeyValidationException("Invalid passkey challenge.");
         }
 
         var challenge = await _unitOfWork.WebauthnChallenges.GetByIdAsync(challengeId, cancellationToken);
         if (challenge == null || challenge.user_id != userId || !IsStepUpPurpose(challenge.purpose) || challenge.used_at != null || challenge.expires_at <= DateTime.UtcNow)
         {
-            throw new InvalidOperationException("Passkey challenge is invalid or expired.");
+            throw new PasskeyValidationException("Passkey challenge is invalid or expired.");
         }
 
         var options = AssertionOptions.FromJson(challenge.options_json);
         var assertion = JsonSerializer.Deserialize<AuthenticatorAssertionRawResponse>(request.AssertionJson)
-            ?? throw new InvalidOperationException("Invalid passkey assertion.");
+            ?? throw new PasskeyValidationException("Invalid passkey assertion.");
         var assertionCredentialId = CoerceToBytes(assertion.Id);
         var credential = await _unitOfWork.WebauthnCredentials.GetByCredentialIdAsync(assertionCredentialId, cancellationToken)
-            ?? throw new InvalidOperationException("Passkey credential was not found.");
+            ?? throw new PasskeyValidationException("Passkey credential was not found.");
 
         if (credential.user_id != userId || credential.is_active != true)
         {
-            throw new InvalidOperationException("Passkey credential is not valid for this user.");
+            throw new PasskeyValidationException("Passkey credential is not valid for this user.");
         }
 
         var result = await _fido2.MakeAssertionAsync(new MakeAssertionParams
@@ -275,7 +275,7 @@ public class PasskeyService : IPasskeyService
 
         var hash = HashGrant(grantToken);
         var challenge = await _unitOfWork.WebauthnChallenges.GetActiveByGrantHashAsync(hash, cancellationToken);
-        if (challenge == null || challenge.user_id != userId || !string.Equals(challenge.purpose, NormalizePurpose(purpose), StringComparison.Ordinal))
+        if (challenge == null || challenge.user_id != userId || !string.Equals(challenge.purpose, StepUpPurpose, StringComparison.Ordinal))
         {
             return false;
         }
@@ -296,7 +296,7 @@ public class PasskeyService : IPasskeyService
     }
 
     private static string NormalizePurpose(string? purpose)
-        => string.IsNullOrWhiteSpace(purpose) ? StepUpPurpose : $"stepup:{purpose.Trim().ToLowerInvariant()}";
+        => StepUpPurpose;
 
     private static bool IsStepUpPurpose(string? purpose)
         => !string.IsNullOrWhiteSpace(purpose) && purpose.StartsWith("stepup", StringComparison.OrdinalIgnoreCase);

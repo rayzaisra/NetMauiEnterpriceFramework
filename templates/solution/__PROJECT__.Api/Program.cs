@@ -26,6 +26,7 @@ using Fido2NetLib;
 using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Hubs;
 using __PROJECT__.Api.Services;
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Application.Interfaces.Queries;
@@ -171,6 +172,8 @@ builder.Services.Configure<ExportOptions>(
     builder.Configuration.GetSection(ExportOptions.SectionName));
 builder.Services.Configure<DynamicOptions>(
     builder.Configuration.GetSection(DynamicOptions.SectionName));
+builder.Services.Configure<SecurityAlertOptions>(
+    builder.Configuration.GetSection("SecurityAlerts"));
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<IExportJobRepository, ExportJobRepository>();
 builder.Services.AddScoped<IIdempotencyKeyRepository, IdempotencyKeyRepository>();

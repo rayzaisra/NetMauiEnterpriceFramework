@@ -100,3 +100,13 @@ impact analysis for the new scope.
 - Report exactly what changed, what was verified, and what could not be
   verified (build, migration, login, device, process lock).
 - Never claim a build, migration, or test succeeded without running it.
+
+Security guardrails from review T-00..T-28:
+
+- Never add `[Idempotent]` to endpoints that return one-time raw tokens/links.
+- Validate Origin/Referer before building callback/reset links.
+- Return 4xx envelope for validation/step-up failures; do not leak 500 for
+  expected business errors.
+- Keep alert dedupe keyed per rule (not per time window) so cooldown is real.
+- Generator `--force` must backup existing output before replacing; preserve
+  secrets only when `--preserve-secrets` is explicitly set.

@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 
+using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Enums;
 
@@ -38,12 +39,10 @@ public class RequirePasskeyStepUpAttribute : Attribute, IAsyncActionFilter
         var grant = context.HttpContext.Request.Headers["X-Passkey-StepUp"].ToString();
         if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(grant))
         {
-            context.Result = new ObjectResult(new
-            {
-                success = false,
-                message = "Passkey step-up is required for this action.",
-                code = "PASSKEY_STEPUP_REQUIRED"
-            })
+            context.Result = new ObjectResult(
+                ApiResponseFactory.Error<string>(
+                    "Passkey step-up is required for this action.",
+                    "PASSKEY_STEPUP_REQUIRED"))
             {
                 StatusCode = StatusCodes.Status403Forbidden
             };
@@ -54,12 +53,10 @@ public class RequirePasskeyStepUpAttribute : Attribute, IAsyncActionFilter
         var valid = await passkeyService.ValidateStepUpGrantAsync(userId, Purpose, grant, context.HttpContext.RequestAborted);
         if (!valid)
         {
-            context.Result = new ObjectResult(new
-            {
-                success = false,
-                message = "Passkey step-up is invalid or expired. Please verify your passkey again.",
-                code = "PASSKEY_STEPUP_REQUIRED"
-            })
+            context.Result = new ObjectResult(
+                ApiResponseFactory.Error<string>(
+                    "Passkey step-up is invalid or expired. Please verify your passkey again.",
+                    "PASSKEY_STEPUP_REQUIRED"))
             {
                 StatusCode = StatusCodes.Status403Forbidden
             };

@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 
 using Microsoft.JSInterop;
 
+using __PROJECT__.Application.DTOs.General;
 using __PROJECT__.Application.DTOs.Auth;
 
 namespace __PROJECT__.Shared.Services;
@@ -25,14 +26,16 @@ public class PasskeyApiService
     public async Task<List<PasskeyCredentialDto>> ListAsync(string? userId = null)
     {
         var url = string.IsNullOrWhiteSpace(userId) ? "api/passkey/credentials" : $"api/passkey/credentials?userId={Uri.EscapeDataString(userId)}";
-        return await _httpClient.GetFromJsonAsync<List<PasskeyCredentialDto>>(url) ?? new();
+        var wrapper = await _httpClient.GetFromJsonAsync<ApiResponse<List<PasskeyCredentialDto>>>(url);
+        return wrapper?.Data ?? new();
     }
 
     public async Task RegisterAsync(string? friendlyName = null)
     {
         var options = await _httpClient.PostAsync("api/passkey/register/options", null);
         options.EnsureSuccessStatusCode();
-        var opt = await options.Content.ReadFromJsonAsync<PasskeyRegisterOptionsResponseDto>() ?? throw new InvalidOperationException("No passkey options.");
+        var wrapper = await options.Content.ReadFromJsonAsync<ApiResponse<PasskeyRegisterOptionsResponseDto>>();
+        var opt = wrapper?.Data ?? throw new InvalidOperationException("No passkey options.");
         var attestationJson = await _js.InvokeAsync<string>("ryzcorePasskey.create", opt.OptionsJson);
         var complete = await _httpClient.PostAsJsonAsync("api/passkey/register/complete", new PasskeyRegisterCompleteRequestDto
         {
@@ -57,7 +60,8 @@ public class PasskeyApiService
     {
         var options = await _httpClient.PostAsJsonAsync("api/passkey/step-up/options", new PasskeyStepUpOptionsRequestDto { Purpose = purpose });
         options.EnsureSuccessStatusCode();
-        var opt = await options.Content.ReadFromJsonAsync<PasskeyStepUpOptionsResponseDto>() ?? throw new InvalidOperationException("No step-up options.");
+        var wrapper = await options.Content.ReadFromJsonAsync<ApiResponse<PasskeyStepUpOptionsResponseDto>>();
+        var opt = wrapper?.Data ?? throw new InvalidOperationException("No step-up options.");
         var assertionJson = await _js.InvokeAsync<string>("ryzcorePasskey.get", opt.OptionsJson);
         var complete = await _httpClient.PostAsJsonAsync("api/passkey/step-up/complete", new PasskeyStepUpCompleteRequestDto
         {
@@ -65,7 +69,8 @@ public class PasskeyApiService
             AssertionJson = assertionJson,
         });
         complete.EnsureSuccessStatusCode();
-        var result = await complete.Content.ReadFromJsonAsync<PasskeyStepUpCompleteResponseDto>() ?? throw new InvalidOperationException("No step-up result.");
+        var resultWrapper = await complete.Content.ReadFromJsonAsync<ApiResponse<PasskeyStepUpCompleteResponseDto>>();
+        var result = resultWrapper?.Data ?? throw new InvalidOperationException("No step-up result.");
         _state.Set(result.StepUpToken, result.ExpiresAtUtc);
         return true;
     }

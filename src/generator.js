@@ -850,93 +850,114 @@ async function generate(spec, args) {
     throw new Error(`Refusing to write inside the template directory: ${outputDir}`);
   }
 
+  const outputExists = await fs.pathExists(outputDir);
+  const outputEntries = outputExists ? await fs.readdir(outputDir) : [];
+  const hasExistingContent = outputExists && outputEntries.length > 0;
+  if (hasExistingContent && !args.force) {
+    throw new Error(`Output directory is not empty: ${outputDir}. Use --force to continue.`);
+  }
+
   let preservedSecrets = null;
-  if (await fs.pathExists(outputDir)) {
-    const entries = await fs.readdir(outputDir);
-    if (entries.length > 0) {
-      if (!args.force) {
-        throw new Error(`Output directory is not empty: ${outputDir}. Use --force to continue.`);
-      }
-      if (args.preserveSecrets) {
-        preservedSecrets = await readExistingSecrets(outputDir, spec.projectName);
-        if (preservedSecrets) {
-          console.log(pc.gray('  secrets      -> preserved from existing output'));
-        }
-      }
-      const backupDir = `${outputDir}.backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-      console.log(pc.yellow(`  output       -> backup created (${path.basename(backupDir)})`));
-      await fs.copy(outputDir, backupDir, { overwrite: false, errorOnExist: true });
-      console.log(pc.yellow('  output       -> cleared (--force)'));
-      await fs.emptyDir(outputDir);
+  if (hasExistingContent && args.preserveSecrets) {
+    preservedSecrets = await readExistingSecrets(outputDir, spec.projectName);
+    if (preservedSecrets) {
+      console.log(pc.gray('  secrets      -> preserved from existing output'));
     }
   }
 
-  await fs.ensureDir(outputDir);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const stagingDir = `${outputDir}.staging-${stamp}`;
+  const backupDir = `${outputDir}.backup-${stamp}`;
+  await fs.remove(stagingDir);
+  await fs.ensureDir(stagingDir);
 
-  console.log(pc.bold('\nGenerating solution...'));
-  const excluded = new Set(['bin', 'obj', 'node_modules', '.vs']);
-  await fs.copy(TEMPLATE_DIR, outputDir, {
-    overwrite: true,
-    errorOnExist: false,
-    filter: (src) => {
-      const relative = path.relative(TEMPLATE_DIR, src);
-      if (!relative) return true;
-      return !relative.split(path.sep).some((part) => excluded.has(part));
-    },
-  });
-  console.log(pc.gray('  template     -> copied'));
-
-  await replaceTokensInTree(outputDir, buildTokens(spec));
-  await writeDevelopmentSettings(spec, outputDir, preservedSecrets);
-  console.log(pc.gray('  tokens       -> replaced'));
-
-  if (!spec.includeMaui) {
-    await removeMauiProject(spec, outputDir);
-  }
-
-  await copyLogo(spec, outputDir);
-
-  if (spec.includeTests) {
-    await addTestProject(spec, outputDir);
-  }
-
-  if (spec.includeDocker) {
-    await addDockerFiles(spec, outputDir);
-  }
-
-  if (!args.skipBuild) {
-    console.log(pc.bold('\nBuilding solution...'));
-    await buildSolution(spec, outputDir);
-    console.log(pc.gray('  build        -> ok'));
-  }
-
-  if (spec.includeTests) {
-    console.log(pc.bold('\nRunning tests...'));
-    const testArgs = ['test', `${spec.projectName}.sln`, '-v:minimal'];
-    if (!args.skipBuild) {
-      testArgs.push('--no-build');
-    }
-    await runDotnet(testArgs, outputDir, {
-      DOTNET_CLI_TELEMETRY_OPTOUT: '1',
-      DOTNET_NOLOGO: '1',
+  try {
+    console.log(pc.bold('\nGenerating solution...'));
+    const excluded = new Set(['bin', 'obj', 'node_modules', '.vs']);
+    await fs.copy(TEMPLATE_DIR, stagingDir, {
+      overwrite: true,
+      errorOnExist: false,
+      filter: (src) => {
+        const relative = path.relative(TEMPLATE_DIR, src);
+        if (!relative) return true;
+        return !relative.split(path.sep).some((part) => excluded.has(part));
+      },
     });
-    console.log(pc.gray('  tests        -> ok'));
-  }
+    console.log(pc.gray('  template     -> copied'));
 
-  if (!args.skipSeed) {
-    console.log(pc.bold('\nPreparing databases...'));
-    const { mainCreated, auditCreated } = await ensureDatabases(spec);
-    console.log(pc.gray(`  main db      -> ${mainCreated ? 'created' : 'exists'}`));
-    console.log(pc.gray(`  audit db     -> ${auditCreated ? 'created' : 'exists'}`));
+    await replaceTokensInTree(stagingDir, buildTokens(spec));
+    await writeDevelopmentSettings(spec, stagingDir, preservedSecrets);
+    console.log(pc.gray('  tokens       -> replaced'));
 
-    console.log(pc.bold('\nApplying migrations and seed...'));
-    await seedDatabase(spec, outputDir, { noBuild: !args.skipBuild });
-    console.log(pc.gray('  seed         -> ok'));
+    if (!spec.includeMaui) {
+      await removeMauiProject(spec, stagingDir);
+    }
 
-    const procCount = await deployProcedures(spec, outputDir);
-    console.log(pc.gray(`  procedures   -> ${procCount} deployed`));
-  } else {
-    console.log(pc.yellow('  database     -> seed skipped (--skip-seed)'));
+    await copyLogo(spec, stagingDir);
+
+    if (spec.includeTests) {
+      await addTestProject(spec, stagingDir);
+    }
+
+    if (spec.includeDocker) {
+      await addDockerFiles(spec, stagingDir);
+    }
+
+    if (!args.skipBuild) {
+      console.log(pc.bold('\nBuilding solution...'));
+      await buildSolution(spec, stagingDir);
+      console.log(pc.gray('  build        -> ok'));
+    }
+
+    if (spec.includeTests) {
+      console.log(pc.bold('\nRunning tests...'));
+      const testArgs = ['test', `${spec.projectName}.sln`, '-v:minimal'];
+      if (!args.skipBuild) {
+        testArgs.push('--no-build');
+      }
+      await runDotnet(testArgs, stagingDir, {
+        DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+        DOTNET_NOLOGO: '1',
+      });
+      console.log(pc.gray('  tests        -> ok'));
+    }
+
+    if (!args.skipSeed) {
+      console.log(pc.bold('\nPreparing databases...'));
+      const { mainCreated, auditCreated } = await ensureDatabases(spec);
+      console.log(pc.gray(`  main db      -> ${mainCreated ? 'created' : 'exists'}`));
+      console.log(pc.gray(`  audit db     -> ${auditCreated ? 'created' : 'exists'}`));
+
+      console.log(pc.bold('\nApplying migrations and seed...'));
+      await seedDatabase(spec, stagingDir, { noBuild: !args.skipBuild });
+      console.log(pc.gray('  seed         -> ok'));
+
+      const procCount = await deployProcedures(spec, stagingDir);
+      console.log(pc.gray(`  procedures   -> ${procCount} deployed`));
+    } else {
+      console.log(pc.yellow('  database     -> seed skipped (--skip-seed)'));
+    }
+
+    if (hasExistingContent) {
+      await fs.move(outputDir, backupDir, { overwrite: false });
+      try {
+        await fs.move(stagingDir, outputDir, { overwrite: false });
+      } catch (swapError) {
+        if ((await fs.pathExists(backupDir)) && !(await fs.pathExists(outputDir))) {
+          await fs.move(backupDir, outputDir, { overwrite: false });
+        }
+        throw swapError;
+      }
+      console.log(pc.yellow(`  output       -> replaced (backup: ${path.basename(backupDir)})`));
+    } else {
+      if (outputExists) {
+        await fs.remove(outputDir);
+      }
+      await fs.move(stagingDir, outputDir, { overwrite: false });
+    }
+  } catch (error) {
+    await fs.remove(stagingDir).catch(() => {});
+    throw error;
   }
 
   const solutionFile = path.join(outputDir, `${spec.projectName}.sln`);
@@ -952,5 +973,4 @@ async function generate(spec, args) {
     console.log(`  dotnet build ${spec.projectName}.App -f net10.0-windows10.0.19041.0`);
   }
 }
-
 module.exports = { generate, buildTokens, replaceContent, replaceTokensInTree };

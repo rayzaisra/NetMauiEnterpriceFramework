@@ -51,7 +51,7 @@
   },
   "dependencies": {
     "fs-extra": "^11.2.0",
-    "mssql": "^11.0.1",
+    "mssql": "^12.8.9",
     "picocolors": "^1.0.1",
     "prompts": "^2.4.2"
   }

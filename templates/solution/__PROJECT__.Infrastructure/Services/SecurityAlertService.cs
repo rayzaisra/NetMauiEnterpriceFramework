@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.Interfaces;
+using __PROJECT__.Domain.Entities;
 using __PROJECT__.Infrastructure.Data;
 
 namespace __PROJECT__.Infrastructure.Services;
@@ -65,6 +66,42 @@ public class SecurityAlertService : ISecurityAlertService
                     Domain.Enums.NotificationTypeIds.SecurityAlert,
                     cancellationToken);
             }
+
+            var provider = await _unitOfWork.EmailProviders.GetActiveProviderAsync(cancellationToken);
+            if (provider != null)
+            {
+                var nowLocal = DateTime.Now;
+                var queued = false;
+                foreach (var adminId in adminIds)
+                {
+                    var admin = await _unitOfWork.UmUserApp.GetByIdAsync(adminId);
+                    if (admin == null || string.IsNullOrWhiteSpace(admin.email))
+                    {
+                        continue;
+                    }
+
+                    await _unitOfWork.EmailOutbox.AddAsync(new tb_email_outbox
+                    {
+                        id = Guid.NewGuid(),
+                        provider_type = provider.provider_type,
+                        recipient = admin.email!,
+                        subject = title,
+                        body_html = $"<p>{System.Net.WebUtility.HtmlEncode(message)}</p>",
+                        body_text = message,
+                        reference_type = "SECURITY_ALERT",
+                        reference_id = key,
+                        status = "Pending",
+                        next_attempt_at = DateTime.UtcNow,
+                        created_date = nowLocal,
+                    }, cancellationToken);
+                    queued = true;
+                }
+
+                if (queued)
+                {
+                    await _unitOfWork.SaveChangesAsync(cancellationToken);
+                }
+            }
         }
 
         var authFailures = await _auditDb.tb_log_activity
@@ -75,33 +112,33 @@ public class SecurityAlertService : ISecurityAlertService
                     || l.path.StartsWith("/api/auth/refresh")
                     || l.path.StartsWith("/api/auth/forgot-password")), cancellationToken);
         if (authFailures >= _options.AuthFailureThreshold)
-            await Notify($"auth:{windowStart:yyyyMMddHHmm}", "Security alert: auth failures", $"Detected {authFailures} auth-related failures in the last {_options.WindowMinutes} minutes.");
+            await Notify("auth", "Security alert: auth failures", $"Detected {authFailures} auth-related failures in the last {_options.WindowMinutes} minutes.");
 
         var clientErrors = await _auditDb.tb_log_activity
             .CountAsync(l => l.created_date >= windowStart && l.status_code >= 400 && l.status_code < 500, cancellationToken);
         if (clientErrors >= _options.ClientErrorThreshold)
-            await Notify($"4xx:{windowStart:yyyyMMddHHmm}", "Security alert: client error spike", $"Detected {clientErrors} 4xx responses in the last {_options.WindowMinutes} minutes.");
+            await Notify("4xx", "Security alert: client error spike", $"Detected {clientErrors} 4xx responses in the last {_options.WindowMinutes} minutes.");
 
         var serverErrors = await _auditDb.tb_log_activity
             .CountAsync(l => l.created_date >= windowStart && l.status_code >= 500, cancellationToken);
         if (serverErrors >= _options.ServerErrorThreshold)
-            await Notify($"5xx:{windowStart:yyyyMMddHHmm}", "Security alert: server errors", $"Detected {serverErrors} 5xx responses in the last {_options.WindowMinutes} minutes.");
+            await Notify("5xx", "Security alert: server errors", $"Detected {serverErrors} 5xx responses in the last {_options.WindowMinutes} minutes.");
 
         var sensitiveAudit = await _auditDb.tb_audit_trail
             .CountAsync(a => a.created_date >= windowStart && a.entity != null &&
                 (a.entity.Contains("User") || a.entity.Contains("Menu") || a.entity.Contains("Group") || a.entity.Contains("Role") || a.entity.Contains("Parameter") || a.entity.Contains("ScreenMenu") || a.entity.Contains("EmailProvider")), cancellationToken);
         if (sensitiveAudit >= _options.SensitiveAuditThreshold)
-            await Notify($"audit:{windowStart:yyyyMMddHHmm}", "Security alert: sensitive changes", $"Detected {sensitiveAudit} sensitive audit events in the last {_options.WindowMinutes} minutes.");
+            await Notify("audit", "Security alert: sensitive changes", $"Detected {sensitiveAudit} sensitive audit events in the last {_options.WindowMinutes} minutes.");
 
         var emailFailures = await _db.tb_email_outbox
             .CountAsync(e => e.created_date >= windowStart && (e.status == "Failed" || e.status == "AdminFallback"), cancellationToken);
         if (emailFailures >= _options.EmailFailureThreshold)
-            await Notify($"email:{windowStart:yyyyMMddHHmm}", "Security alert: email delivery failures", $"Detected {emailFailures} failed/fallback email outbox records in the last {_options.WindowMinutes} minutes.");
+            await Notify("email", "Security alert: email delivery failures", $"Detected {emailFailures} failed/fallback email outbox records in the last {_options.WindowMinutes} minutes.");
 
         var exportRequests = await _auditDb.tb_log_activity
             .CountAsync(l => l.created_date >= windowStart && l.path != null && l.path.StartsWith("/api/export"), cancellationToken);
         if (exportRequests >= _options.ExportRequestThreshold)
-            await Notify($"export:{windowStart:yyyyMMddHHmm}", "Security alert: export volume", $"Detected {exportRequests} export requests in the last {_options.WindowMinutes} minutes.");
+            await Notify("export", "Security alert: export volume", $"Detected {exportRequests} export requests in the last {_options.WindowMinutes} minutes.");
 
     }
 }
