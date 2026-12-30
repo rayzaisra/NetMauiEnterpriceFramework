@@ -72,6 +72,7 @@ public class __PROJECT__DbContext : DbContext
     public DbSet<tb_login_2fa_challenge> tb_login_2fa_challenge => Set<tb_login_2fa_challenge>();
     public DbSet<um_user_browser_session> um_user_browser_session => Set<um_user_browser_session>();
     public DbSet<um_user_webauthn_credential> um_user_webauthn_credential => Set<um_user_webauthn_credential>();
+    public DbSet<um_user_webauthn_challenge> um_user_webauthn_challenge => Set<um_user_webauthn_challenge>();
     public DbSet<tb_export_job> tb_export_job => Set<tb_export_job>();
     public DbSet<tb_idempotency_key> tb_idempotency_key => Set<tb_idempotency_key>();
 
@@ -199,6 +200,12 @@ public class __PROJECT__DbContext : DbContext
            || columnName.Contains("refresh", StringComparison.OrdinalIgnoreCase)
            || columnName.Contains("secret", StringComparison.OrdinalIgnoreCase)
            || columnName.Contains("config", StringComparison.OrdinalIgnoreCase)
+           || columnName.Contains("challenge_hash", StringComparison.OrdinalIgnoreCase)
+           || columnName.Contains("challenge", StringComparison.OrdinalIgnoreCase)
+           || columnName.Contains("otp", StringComparison.OrdinalIgnoreCase)
+           || columnName.Contains("public_key", StringComparison.OrdinalIgnoreCase)
+           || columnName.Contains("credential_id", StringComparison.OrdinalIgnoreCase)
+           || columnName.Contains("options_json", StringComparison.OrdinalIgnoreCase)
            || columnName.Equals("body_html", StringComparison.OrdinalIgnoreCase)
            || columnName.Equals("body_text", StringComparison.OrdinalIgnoreCase)
            || columnName.Equals("long_text", StringComparison.OrdinalIgnoreCase);
@@ -241,6 +248,7 @@ public class __PROJECT__DbContext : DbContext
         ConfigureReferences(modelBuilder);
         ConfigureEmailAndReset(modelBuilder);
         ConfigureSecurityHardening(modelBuilder);
+        ConfigurePasskeys(modelBuilder);
 
         modelBuilder.Entity<proc_seq>().HasKey(e => e.id);
     }
@@ -431,6 +439,16 @@ public class __PROJECT__DbContext : DbContext
             .HasIndex(e => new { e.user_id, e.method, e.path, e.key })
             .IsUnique();
         modelBuilder.Entity<tb_idempotency_key>().HasIndex(e => e.expires_date);
+    }
+
+    private static void ConfigurePasskeys(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<um_user_webauthn_challenge>().HasKey(e => e.id);
+        modelBuilder.Entity<um_user_webauthn_challenge>().HasIndex(e => e.user_id);
+        modelBuilder.Entity<um_user_webauthn_challenge>().HasIndex(e => e.expires_at);
+        modelBuilder.Entity<um_user_webauthn_challenge>().HasIndex(e => e.step_up_grant_hash);
+        modelBuilder.Entity<um_user_webauthn_challenge>()
+            .HasIndex(e => new { e.user_id, e.purpose, e.used_at });
     }
 
     private sealed record AuditRecord(tb_audit_trail Header, List<tb_audit_trail_detail> Details);

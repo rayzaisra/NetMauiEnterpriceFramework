@@ -6,20 +6,34 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Components;
 
 using __PROJECT__.Application.DTOs.Auth;
+using __PROJECT__.Shared.Services;
 using __PROJECT__.Shared.Services.Interfaces;
 
 namespace __PROJECT__.Shared.Handlers;
 
 public class AuthenticatingHttpHandler : DelegatingHandler
 {
+    private const string BrowserIdHeaderName = "X-Browser-Id";
+    private const string BrowserIdIssuedHeaderName = "X-Browser-Id-Issued";
     private static readonly SemaphoreSlim RefreshLock = new(1, 1);
     private readonly ITokenStorage _tokenStorage;
     private readonly NavigationManager _navigation;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IBrowserIdStorage _browserIdStorage;
+    private readonly PasskeyClientState _passkeyClientState;
 
-    public AuthenticatingHttpHandler(ITokenStorage tokenStorage, NavigationManager navigation)
+    public AuthenticatingHttpHandler(
+        ITokenStorage tokenStorage,
+        NavigationManager navigation,
+        IHttpClientFactory httpClientFactory,
+        IBrowserIdStorage browserIdStorage,
+        PasskeyClientState passkeyClientState)
     {
         _tokenStorage = tokenStorage;
         _navigation = navigation;
+        _httpClientFactory = httpClientFactory;
+        _browserIdStorage = browserIdStorage;
+        _passkeyClientState = passkeyClientState;
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -35,7 +49,20 @@ public class AuthenticatingHttpHandler : DelegatingHandler
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
 
+        var browserId = await _browserIdStorage.GetBrowserIdAsync();
+        if (!string.IsNullOrWhiteSpace(browserId))
+        {
+            request.Headers.TryAddWithoutValidation(BrowserIdHeaderName, browserId);
+        }
+
+        var stepUpToken = _passkeyClientState.GetValidToken();
+        if (!string.IsNullOrWhiteSpace(stepUpToken))
+        {
+            request.Headers.TryAddWithoutValidation("X-Passkey-StepUp", stepUpToken);
+        }
+
         var response = await base.SendAsync(request, cancellationToken);
+        await CaptureIssuedBrowserIdAsync(response);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
             await _tokenStorage.RemoveTokensAsync();
@@ -73,7 +100,7 @@ public class AuthenticatingHttpHandler : DelegatingHandler
             }
 
             var refreshUri = new Uri(requestUri.GetLeftPart(UriPartial.Authority) + "/api/auth/refresh");
-            using var client = new HttpClient();
+            using var client = _httpClientFactory.CreateClient("SignalR");
             using var response = await client.PostAsJsonAsync(refreshUri, new { refreshToken }, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
@@ -107,6 +134,20 @@ public class AuthenticatingHttpHandler : DelegatingHandler
         catch
         {
             return true;
+        }
+    }
+
+    private async Task CaptureIssuedBrowserIdAsync(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(BrowserIdIssuedHeaderName, out var values))
+        {
+            return;
+        }
+
+        var issued = values.FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(issued))
+        {
+            await _browserIdStorage.SetBrowserIdAsync(issued);
         }
     }
 

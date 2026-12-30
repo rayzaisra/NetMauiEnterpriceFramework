@@ -163,6 +163,7 @@ public class ApprovalService : IApprovalService
                 {
                     await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(pending.user_id);
                     await _unitOfWork.UmUserAppSession.RemoveAsync(pending.user_id);
+                    await _unitOfWork.BrowserSessions.DeactivateByUserIdAsync(pending.user_id, now);
                     await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(pending.user_id, null, DateTime.UtcNow);
                 }
             }
@@ -199,6 +200,7 @@ public class ApprovalService : IApprovalService
 
                 await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(pending.user_id);
                 await _unitOfWork.UmUserAppSession.RemoveAsync(pending.user_id);
+                await _unitOfWork.BrowserSessions.DeactivateByUserIdAsync(pending.user_id, now);
                 await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(pending.user_id, null, DateTime.UtcNow);
             }
             else

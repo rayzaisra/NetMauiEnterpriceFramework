@@ -98,6 +98,7 @@ public class ActiveSessionMiddleware
             flag.session_id = null;
             await unitOfWork.UmUserAppFlag.UpdateAsync(flag);
             await unitOfWork.UmUserAppSession.RemoveAsync(userId);
+            await unitOfWork.BrowserSessions.DeactivateBySessionIdAsync(sessionId, DateTime.Now);
             await unitOfWork.SaveChangesAsync();
             await transaction.CommitAsync();
         }

@@ -466,6 +466,82 @@ html, body {
     color: #002f5b;
 }
 
+.ryzcore-otp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+}
+
+.ryzcore-otp {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    direction: ltr;
+}
+
+.ryzcore-otp-input {
+    flex: 1 1 0;
+    min-width: 0;
+    width: 100%;
+    max-width: 58px;
+    height: 54px;
+    padding: 0;
+    border: 1.5px solid color-mix(in srgb, var(--app-muted, #5b6472) 45%, transparent);
+    border-radius: 10px;
+    background: var(--app-surface, var(--mud-palette-surface, #ffffff));
+    color: var(--app-text-strong, var(--mud-palette-text-primary, #111c2d));
+    font: inherit;
+    font-size: 22px;
+    font-weight: 800;
+    line-height: 1;
+    text-align: center;
+    caret-color: var(--app-accent, #004481);
+    transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.ryzcore-otp-input:focus {
+    outline: none;
+    border-color: var(--app-accent, #004481);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent, #004481) 18%, transparent);
+}
+
+.ryzcore-otp-input:disabled {
+    opacity: .6;
+    cursor: not-allowed;
+}
+
+.ryzcore-otp-meta {
+    color: var(--app-muted, var(--mud-palette-text-secondary, #5b6472));
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+}
+
+.otp-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.otp-actions .login-text-link:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+    text-decoration: none;
+}
+
+.neo-brutalism .ryzcore-otp-input,
+.maui-auth-shell .ryzcore-otp-input {
+    border: 2px solid var(--neo-ink);
+    border-radius: 4px;
+    background: var(--app-surface, #ffffff);
+    box-shadow: 2px 2px 0 var(--neo-ink);
+}
+
 .maui-auth-shell {
     display: flex;
     align-items: center;

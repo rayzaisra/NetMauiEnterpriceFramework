@@ -13,6 +13,7 @@
 @inject IHttpMessageHandlerFactory HttpMessageHandlerFactory
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
+@inject IJSRuntime JS
 @inject ILogger<MauiAuthenticatedLayout> Logger
 
 @if (ThemeService.Palette == "default")
@@ -31,17 +32,21 @@ else
 </div>
 
 @code {
-    private static readonly TimeSpan IdleWarningThreshold = TimeSpan.FromMinutes(2);
+    private const int DefaultIdleWarningSeconds = 300;
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(30);
     private readonly CancellationTokenSource _idleCts = new();
     private HubConnection? _hub;
+    private DotNetObjectReference<MauiAuthenticatedLayout>? _idleDotNetRef;
     private PeriodicTimer? _idleTimer;
     private Task? _idleTimerTask;
     private bool _idleWarningVisible;
     private bool _idleLogoutInProgress;
     private bool _idleMonitoringStarted;
+    private DateTime _lastHeartbeatUtc = DateTime.MinValue;
     private int _idleRemainingSeconds;
     private int _idleTimeoutMinutes = 15;
+    private int _idleWarningSeconds = DefaultIdleWarningSeconds;
 
     protected override async Task OnInitializedAsync()
     {
@@ -80,9 +85,9 @@ else
             .Build();
 
         _hub.On<string>("SessionRevoked", async _ =>
-            await InvokeAsync(() => ForceIdleLogoutAsync("Your session ended because this account signed in from another browser.")));
-        _hub.On<string>("SessionIdleExpired", async message =>
-            await InvokeAsync(() => ForceIdleLogoutAsync(message)));
+            await InvokeAsync(() => ForceIdleLogoutAsync(L["SessionExpiredOtherBrowser"])));
+        _hub.On<string>("SessionIdleExpired", async _ =>
+            await InvokeAsync(() => ForceIdleLogoutAsync(L["SessionExpiredInactivity"])));
 
         try
         {
@@ -102,9 +107,55 @@ else
         }
 
         _idleMonitoringStarted = true;
+        _idleDotNetRef = DotNetObjectReference.Create(this);
+
+        try
+        {
+            await JS.InvokeVoidAsync("ryzcoreSessionIdle.start", _idleDotNetRef);
+        }
+        catch
+        {
+            // WebView idle hooks are best-effort; server-side idle enforcement remains authoritative.
+        }
+
         await RefreshIdleStateAsync(showWarning: true);
         _idleTimer = new PeriodicTimer(IdleCheckInterval);
         _idleTimerTask = RunIdleTimerAsync();
+    }
+
+    [JSInvokable]
+    public async Task NotifyBrowserActivity()
+    {
+        if (_idleLogoutInProgress || _idleWarningVisible)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (now - _lastHeartbeatUtc < HeartbeatInterval)
+        {
+            return;
+        }
+
+        _lastHeartbeatUtc = now;
+        await ApiService.HeartbeatAsync();
+    }
+
+    [JSInvokable]
+    public async Task NotifyBrowserVisible()
+    {
+        if (_idleLogoutInProgress)
+        {
+            return;
+        }
+
+        if (!_idleWarningVisible)
+        {
+            _lastHeartbeatUtc = DateTime.UtcNow;
+            await ApiService.HeartbeatAsync();
+        }
+
+        await RefreshIdleStateAsync(showWarning: true);
     }
 
     private async Task RunIdleTimerAsync()
@@ -141,17 +192,18 @@ else
         }
 
         _idleTimeoutMinutes = sessionTime.IdleTimeoutMinutes > 0 ? sessionTime.IdleTimeoutMinutes : _idleTimeoutMinutes;
+        _idleWarningSeconds = sessionTime.IdleWarningSeconds > 0 ? sessionTime.IdleWarningSeconds : DefaultIdleWarningSeconds;
         _idleRemainingSeconds = Math.Max(0, sessionTime.IdleRemainingSeconds);
 
         if (_idleRemainingSeconds <= 0)
         {
-            await ForceIdleLogoutAsync("Your session ended because there was no activity.");
+            await ForceIdleLogoutAsync(L["SessionExpiredInactivity"]);
             return;
         }
 
         if (showWarning
             && !_idleWarningVisible
-            && _idleRemainingSeconds <= (int)IdleWarningThreshold.TotalSeconds)
+            && _idleRemainingSeconds <= _idleWarningSeconds)
         {
             _idleWarningVisible = true;
             var parameters = new DialogParameters<SessionIdleWarningDialog>
@@ -189,8 +241,11 @@ else
     {
         try
         {
-            await AuthService.GetCurrentUserAsync();
-            await RefreshIdleStateAsync(showWarning: false);
+            _lastHeartbeatUtc = DateTime.UtcNow;
+            if (await ApiService.HeartbeatAsync())
+            {
+                await RefreshIdleStateAsync(showWarning: false);
+            }
         }
         catch
         {
@@ -217,7 +272,7 @@ else
         await TokenStorage.RemoveTokensAsync();
         AuthStateNotifier.NotifyUserLogout();
         Snackbar.Add(string.IsNullOrWhiteSpace(message)
-            ? "Your session ended because there was no activity."
+            ? L["SessionExpiredInactivity"]
             : message, Severity.Warning);
         Navigation.NavigateTo("/", true);
     }
@@ -229,6 +284,7 @@ else
         L.OnChange -= HandleLanguageChanged;
         _idleCts.Cancel();
         _idleTimer?.Dispose();
+        _idleDotNetRef?.Dispose();
         if (_hub != null)
         {
             _ = _hub.DisposeAsync();
@@ -237,6 +293,18 @@ else
 
     public async ValueTask DisposeAsync()
     {
+        try
+        {
+            if (_idleDotNetRef != null)
+            {
+                await JS.InvokeVoidAsync("ryzcoreSessionIdle.stop", _idleDotNetRef);
+            }
+        }
+        catch
+        {
+            // Ignore JS teardown failures during disposal.
+        }
+
         _idleCts.Cancel();
         if (_idleTimerTask != null)
         {

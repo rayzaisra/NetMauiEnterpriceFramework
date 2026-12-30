@@ -8,6 +8,8 @@ namespace __PROJECT__.Application.Interfaces;
 public interface IAuthService
 {
     Task<LoginResponseDto> LoginAsync(LoginRequestDto request);
+    Task<LoginResponseDto> VerifyTwoFactorAsync(VerifyTwoFactorRequestDto request);
+    Task<TwoFactorChallengeResponseDto> ResendTwoFactorAsync(ResendTwoFactorRequestDto request);
     Task<LoginResponseDto> RefreshTokenAsync(string refreshToken);
     Task LogoutAsync(string userId, string refreshToken);
     Task<UserResponseDto?> GetUserByIdAsync(string userId);

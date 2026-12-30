@@ -37,6 +37,19 @@ public class ApiService
     public Task<HttpResponseMessage> DeleteAsync(string url, CancellationToken cancellationToken = default)
         => SendAsync(HttpMethod.Delete, url, null, cancellationToken);
 
+    public async Task<bool> HeartbeatAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var response = await GetAsync("api/auth/me", cancellationToken);
+            return response.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public async Task<HttpResponseMessage> PostFileAsync(
         string url,
         Stream stream,

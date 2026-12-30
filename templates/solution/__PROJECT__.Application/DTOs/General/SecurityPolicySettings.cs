@@ -11,4 +11,5 @@ public class SecurityPolicySettings
     public int AdminLinkExpiryMinutes { get; set; } = 30;
     public int LockoutMinutes { get; set; } = 15;
     public bool LoginTwoFactorEnabled { get; set; }
+    public bool ForceTwoFactorForAdmin { get; set; }
 }

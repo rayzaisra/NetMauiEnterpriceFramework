@@ -3,6 +3,8 @@
 @attribute [Authorize]
 @implements IDisposable
 @inject AuthService AuthService
+@inject PasskeyApiService PasskeyApiService
+@inject PasskeyClientState PasskeyClientState
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject LanguageService L
@@ -118,6 +120,7 @@ else
                                       Adornment="Adornment.End"
                                       AdornmentIcon="@(_showConfirmPassword ? Icons.Material.Filled.VisibilityOff : Icons.Material.Filled.Visibility)"
                                       OnAdornmentClick="@(() => _showConfirmPassword = !_showConfirmPassword)" />
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mb-2">@L["PasswordPolicyHint"]</MudText>
                         <MudButton Variant="Variant.Filled"
                                    Color="Color.Primary"
                                    FullWidth="true"
@@ -181,6 +184,48 @@ else
                     </div>
                 </div>
             </MudPaper>
+
+            @if (_user.RoleId == "00" && OperatingSystem.IsBrowser())
+            {
+                <MudPaper Elevation="0" Class="profile-panel mt-3">
+                    <div class="profile-panel-title">
+                        <MudIcon Icon="@Icons.Material.Filled.Key" Color="Color.Primary" />
+                        <MudText Typo="Typo.h6">Passkeys (Admin)</MudText>
+                        <MudSpacer />
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_passkeyBusy" OnClick="RegisterPasskeyAsync">Register</MudButton>
+                    </div>
+                    <MudText Typo="Typo.body2" Class="mb-2">Passkey step-up is required for critical admin actions on Web.</MudText>
+                    <div class="d-flex gap-2 mb-3">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_passkeyBusy" OnClick="StepUpPasskeyAsync">Verify passkey (step-up)</MudButton>
+                        <MudButton Variant="Variant.Text" Color="Color.Default" Size="Size.Small" Disabled="_passkeyBusy" OnClick="LoadPasskeysAsync">Refresh</MudButton>
+                        @if (PasskeyClientState.GetValidToken() != null)
+                        {
+                            <MudChip T="string" Color="Color.Success" Size="Size.Small">Step-up active</MudChip>
+                        }
+                    </div>
+                    @if (_passkeys.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2">No passkey registered.</MudText>
+                    }
+                    else
+                    {
+                        <MudSimpleTable Dense="true" Hover="true">
+                            <thead><tr><th>Name</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+                            <tbody>
+                            @foreach (var p in _passkeys)
+                            {
+                                <tr>
+                                    <td>@(p.FriendlyName ?? "Passkey")</td>
+                                    <td>@(p.CreatedDate?.ToString("dd MMM yyyy HH:mm") ?? "-")</td>
+                                    <td>@(p.LastUsedDate?.ToString("dd MMM yyyy HH:mm") ?? "-")</td>
+                                    <td><MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text" Disabled="_passkeyBusy" OnClick="@(() => RevokePasskeyAsync(p.Id))">Revoke</MudButton></td>
+                                </tr>
+                            }
+                            </tbody>
+                        </MudSimpleTable>
+                    }
+                </MudPaper>
+            }
         </MudItem>
     </MudGrid>
 }
@@ -196,6 +241,8 @@ else
     private UserResponseDto? _user;
     private readonly ChangePasswordDto _changePasswordModel = new();
     private bool _showPasswordUpdate;
+    private bool _passkeyBusy;
+    private List<PasskeyCredentialDto> _passkeys = new();
     private bool _showCurrentPassword;
     private bool _showNewPassword;
     private bool _showConfirmPassword;
@@ -233,6 +280,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         _user = await AuthService.GetCurrentUserAsync();
+        await LoadPasskeysAsync();
     }
 
     private async Task EditProfileAsync()
@@ -286,6 +334,13 @@ else
             return;
         }
 
+        var policyError = PasswordPolicyUi.Validate(L, _changePasswordModel.NewPassword, _user?.UserId);
+        if (policyError != null)
+        {
+            _passwordError = policyError;
+            return;
+        }
+
         _passwordSaving = true;
         try
         {
@@ -297,12 +352,57 @@ else
         }
         catch (Exception ex)
         {
-            _passwordError = ex.Message;
+            _passwordError = PasswordPolicyUi.Localize(L, ex.Message);
         }
         finally
         {
             _passwordSaving = false;
         }
+    }
+
+    private async Task LoadPasskeysAsync()
+    {
+        if (_user?.RoleId != "00" || !OperatingSystem.IsBrowser()) return;
+        try { _passkeys = await PasskeyApiService.ListAsync(); }
+        catch { /* best-effort */ }
+    }
+
+    private async Task RegisterPasskeyAsync()
+    {
+        _passkeyBusy = true;
+        try
+        {
+            await PasskeyApiService.RegisterAsync($"Passkey {DateTime.Now:yyyy-MM-dd HH:mm}");
+            Snackbar.Add("Passkey registered.", Severity.Success);
+            await LoadPasskeysAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _passkeyBusy = false; }
+    }
+
+    private async Task StepUpPasskeyAsync()
+    {
+        _passkeyBusy = true;
+        try
+        {
+            await PasskeyApiService.StepUpAsync("admin_critical");
+            Snackbar.Add("Passkey verified. Step-up is active for 2 minutes.", Severity.Success);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _passkeyBusy = false; }
+    }
+
+    private async Task RevokePasskeyAsync(long id)
+    {
+        _passkeyBusy = true;
+        try
+        {
+            await PasskeyApiService.RevokeAsync(id, "Revoked from profile");
+            Snackbar.Add("Passkey revoked.", Severity.Success);
+            await LoadPasskeysAsync();
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _passkeyBusy = false; }
     }
 
     private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);

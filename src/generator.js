@@ -31,6 +31,7 @@ function buildTokens(spec) {
     __SQL_PASSWORD__: spec.dbPassword || '',
     __JWT_SECRET__: crypto.randomBytes(64).toString('base64'),
     __ENCRYPTION_PASSPHRASE__: crypto.randomBytes(24).toString('base64'),
+    __BROWSER_BINDING_SIGNING_KEY__: crypto.randomBytes(48).toString('base64'),
     __API_URL__: spec.apiUrl || 'https://localhost:7143',
     __WEB_URL__: spec.webUrl || 'https://localhost:44353',
     __ADMIN_USER__: spec.adminUser,
@@ -76,7 +77,22 @@ async function replaceTokensInTree(root, tokens) {
   }
 }
 
-async function writeDevelopmentSettings(spec, outputDir) {
+async function readExistingSecrets(outputDir, projectName) {
+  const apiSettingsPath = path.join(outputDir, `${projectName}.Api`, 'appsettings.Development.json');
+  try {
+    if (!(await fs.pathExists(apiSettingsPath))) return null;
+    const json = JSON.parse(await fs.readFile(apiSettingsPath, 'utf8'));
+    return {
+      jwtSecret: json?.Jwt?.Secret,
+      encryptionPassphrase: json?.Encryption?.PassPhrase,
+      browserBindingSigningKey: json?.BrowserBinding?.SigningKey,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeDevelopmentSettings(spec, outputDir, preservedSecrets = null) {
   const apiDir = path.join(outputDir, `${spec.projectName}.Api`);
   const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
   const connection = (database) =>
@@ -88,11 +104,22 @@ async function writeDevelopmentSettings(spec, outputDir) {
       AuditLogConnection: connection(spec.auditDbName),
     },
     Seed: {
-      Enabled: true,
+      Enabled: !spec.skipSeed,
       AdminUser: spec.adminUser,
       AdminPassword: spec.adminPassword,
       AdminName: spec.adminName,
       AdminEmail: spec.adminEmail,
+    },
+    Jwt: {
+      Secret: preservedSecrets?.jwtSecret || crypto.randomBytes(64).toString('base64'),
+      Issuer: 'https://localhost:7143',
+      Audience: 'https://localhost:44353',
+    },
+    Encryption: {
+      PassPhrase: preservedSecrets?.encryptionPassphrase || crypto.randomBytes(24).toString('base64'),
+    },
+    BrowserBinding: {
+      SigningKey: preservedSecrets?.browserBindingSigningKey || crypto.randomBytes(48).toString('base64'),
     },
     Logging: {
       LogLevel: {
@@ -823,12 +850,22 @@ async function generate(spec, args) {
     throw new Error(`Refusing to write inside the template directory: ${outputDir}`);
   }
 
+  let preservedSecrets = null;
   if (await fs.pathExists(outputDir)) {
     const entries = await fs.readdir(outputDir);
     if (entries.length > 0) {
       if (!args.force) {
         throw new Error(`Output directory is not empty: ${outputDir}. Use --force to continue.`);
       }
+      if (args.preserveSecrets) {
+        preservedSecrets = await readExistingSecrets(outputDir, spec.projectName);
+        if (preservedSecrets) {
+          console.log(pc.gray('  secrets      -> preserved from existing output'));
+        }
+      }
+      const backupDir = `${outputDir}.backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      console.log(pc.yellow(`  output       -> backup created (${path.basename(backupDir)})`));
+      await fs.copy(outputDir, backupDir, { overwrite: false, errorOnExist: true });
       console.log(pc.yellow('  output       -> cleared (--force)'));
       await fs.emptyDir(outputDir);
     }
@@ -850,7 +887,7 @@ async function generate(spec, args) {
   console.log(pc.gray('  template     -> copied'));
 
   await replaceTokensInTree(outputDir, buildTokens(spec));
-  await writeDevelopmentSettings(spec, outputDir);
+  await writeDevelopmentSettings(spec, outputDir, preservedSecrets);
   console.log(pc.gray('  tokens       -> replaced'));
 
   if (!spec.includeMaui) {

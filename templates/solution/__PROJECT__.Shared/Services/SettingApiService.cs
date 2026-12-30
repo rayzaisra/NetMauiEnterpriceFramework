@@ -29,6 +29,18 @@ public class SettingApiService
             NewPassword = newPassword,
         }));
 
+    public async Task<__PROJECT__.Application.DTOs.Auth.OneTimeLinkResponseDto?> GenerateOneTimeLinkAsync(string userId, string purpose)
+    {
+        var response = await _api.PostAsync($"api/user/{Uri.EscapeDataString(userId)}/one-time-link", new __PROJECT__.Application.DTOs.Auth.GenerateOneTimeLinkRequestDto { Purpose = purpose });
+        if (response.IsSuccessStatusCode)
+        {
+            return await response.Content.ReadFromJsonAsync<__PROJECT__.Application.DTOs.Auth.OneTimeLinkResponseDto>();
+        }
+
+        var error = await response.Content.ReadAsStringAsync();
+        throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? "Failed to generate one-time link." : error);
+    }
+
     public Task<UserEditDto?> GetUserAsync(string userId)
         => _api.GetFromJsonAsync<UserEditDto>($"api/user/{Uri.EscapeDataString(userId)}", unwrap: true);
 

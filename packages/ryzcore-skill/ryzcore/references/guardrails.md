@@ -30,6 +30,8 @@
 - call `SaveChanges` from a repository;
 - use `DbContext` directly in Razor;
 - add audit writes manually for normal CRUD;
+- store raw OTP/reset/activation/passkey secrets in logs/audit/notifications; use hashes and one-time display only;
+- auto-retry mutating requests without an idempotency key;
 - swallow an exception without calling `IErrorLogService` or rethrowing it;
 - add `try/catch` logging to every repository instead of letting a single
   boundary handle the error;

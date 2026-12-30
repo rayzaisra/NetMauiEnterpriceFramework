@@ -237,7 +237,11 @@
 
     private async Task ChangePasswordAsync()
     {
-        var dialog = await DialogService.ShowAsync<MauiChangePasswordDialog>(L["ChangePassword"]);
+        var parameters = new DialogParameters
+        {
+            ["UserId"] = _user?.UserId,
+        };
+        var dialog = await DialogService.ShowAsync<MauiChangePasswordDialog>(L["ChangePassword"], parameters);
         var result = await dialog.Result;
         if (result is { Canceled: false })
         {

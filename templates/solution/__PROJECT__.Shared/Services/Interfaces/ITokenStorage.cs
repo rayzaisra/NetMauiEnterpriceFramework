@@ -8,6 +8,10 @@ public interface ITokenStorage
     Task SetRefreshTokenAsync(string token);
     Task SetRememberMeAsync(bool remember);
     Task RemoveTokensAsync();
+    Task<string?> GetTwoFactorTokenAsync();
+    Task<DateTime?> GetTwoFactorExpiresAtAsync();
+    Task SetTwoFactorChallengeAsync(string token, DateTime expiresAtUtc);
+    Task RemoveTwoFactorChallengeAsync();
 }
 
 public interface INotifyAuthenticationState

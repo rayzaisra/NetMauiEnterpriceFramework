@@ -41,11 +41,14 @@ public static class MauiProgram
         builder.Services.AddCascadingAuthenticationState();
 
         builder.Services.AddScoped<ITokenStorage, MauiTokenStorage>();
+        builder.Services.AddScoped<IBrowserIdStorage, MauiBrowserIdStorage>();
         builder.Services.AddScoped<JwtAuthStateProvider>();
         builder.Services.AddScoped<AuthenticationStateProvider>(sp => sp.GetRequiredService<JwtAuthStateProvider>());
         builder.Services.AddScoped<INotifyAuthenticationState>(sp => sp.GetRequiredService<JwtAuthStateProvider>());
 
         builder.Services.AddSingleton<DynamicComponentResolver>();
+        builder.Services.AddScoped<PasskeyClientState>();
+        builder.Services.AddScoped<PasskeyApiService>();
         builder.Services.AddScoped<TabStateService>();
         builder.Services.AddScoped<AuthenticatingHttpHandler>();
         builder.Services.AddScoped<ApiService>();

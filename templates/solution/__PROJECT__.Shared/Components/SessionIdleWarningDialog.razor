@@ -1,19 +1,19 @@
 @using MudBlazor
+@inject LanguageService L
 @implements IDisposable
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">Session expiring</MudText>
+        <MudText Typo="Typo.h6">@L["SessionExpiringTitle"]</MudText>
     </TitleContent>
     <DialogContent>
         <MudText>
-            You have been inactive. Your session will expire in about
-            <strong>@_remainingSeconds</strong> seconds. Continue working?
+            @L.Format("SessionExpiringMessage", _remainingSeconds)
         </MudText>
     </DialogContent>
     <DialogActions>
-        <MudButton Variant="Variant.Text" Color="Color.Default" OnClick="@(_ => MudDialog.Close(DialogResult.Ok(false)))">Log out</MudButton>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(_ => MudDialog.Close(DialogResult.Ok(true)))">Continue</MudButton>
+        <MudButton Variant="Variant.Text" Color="Color.Default" OnClick="@(_ => MudDialog.Close(DialogResult.Ok(false)))">@L["Logout"]</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(_ => MudDialog.Close(DialogResult.Ok(true)))">@L["ContinueWorking"]</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -29,6 +29,7 @@
 
     protected override void OnInitialized()
     {
+        L.OnChange += HandleLanguageChanged;
         _remainingSeconds = Math.Max(0, RemainingSeconds);
         _cts = new CancellationTokenSource();
         _timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
@@ -68,8 +69,11 @@
         }
     }
 
+    private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
+
     public void Dispose()
     {
+        L.OnChange -= HandleLanguageChanged;
         _cts?.Cancel();
         _timer?.Dispose();
         _cts?.Dispose();

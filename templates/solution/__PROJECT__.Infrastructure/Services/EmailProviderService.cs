@@ -80,6 +80,11 @@ public class EmailProviderService : IEmailProviderService
                 return Fail("SMTP host is required.");
             }
 
+            if (!OutboundUrlGuard.TryValidateSmtpHost(request.Host, request.Port, out _))
+            {
+                return Fail("SMTP host or port is not allowed.");
+            }
+
             string password;
             if (!string.IsNullOrWhiteSpace(request.Password))
             {
@@ -242,6 +247,15 @@ public class EmailProviderService : IEmailProviderService
 
             if (string.Equals(entity.provider_type, "SMTP", StringComparison.OrdinalIgnoreCase))
             {
+                using var smtpConfig = JsonDocument.Parse(entity.configuration_json ?? "{}");
+                var smtpRoot = smtpConfig.RootElement;
+                var host = smtpRoot.TryGetProperty("host", out var hostProp) ? hostProp.GetString() : null;
+                var port = smtpRoot.TryGetProperty("port", out var portProp) && int.TryParse(portProp.GetString(), out var p) ? p : 587;
+                if (!OutboundUrlGuard.TryValidateSmtpHost(host, port, out _))
+                {
+                    return Fail("SMTP host or port is not allowed.");
+                }
+
                 await EmailOutboxProcessor.SendSmtpAsync(entity, testMessage, GetPassPhrase());
             }
             else if (string.Equals(entity.provider_type, "GMAIL", StringComparison.OrdinalIgnoreCase))

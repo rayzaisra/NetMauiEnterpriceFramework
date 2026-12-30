@@ -1,0 +1,157 @@
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="ryzcore-otp-field">
+    <div class="ryzcore-otp" @ref="_container" role="group" aria-label="@AriaLabel">
+        @for (var index = 0; index < Length; index++)
+        {
+            var digitIndex = index + 1;
+            <input type="text"
+                   class="ryzcore-otp-input"
+                   inputmode="numeric"
+                   pattern="[0-9]*"
+                   maxlength="1"
+                   autocomplete="@(index == 0 ? "one-time-code" : "off")"
+                   aria-label="@FormatDigitLabel(digitIndex)"
+                   disabled="@Disabled" />
+        }
+    </div>
+    @if (ShowExpiry && !string.IsNullOrWhiteSpace(ExpiryText))
+    {
+        <div class="ryzcore-otp-meta">@ExpiryText</div>
+    }
+</div>
+
+@code {
+    private ElementReference _container;
+    private DotNetObjectReference<TwoFactorOtpInput>? _dotNetRef;
+    private string _value = string.Empty;
+
+    [Parameter]
+    public int Length { get; set; } = 6;
+
+    [Parameter]
+    public string Value { get; set; } = string.Empty;
+
+    [Parameter]
+    public EventCallback<string> ValueChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<string> OnComplete { get; set; }
+
+    [Parameter]
+    public bool AutoSubmit { get; set; } = true;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Verification code";
+
+    [Parameter]
+    public string DigitLabelFormat { get; set; } = "Digit {0}";
+
+    [Parameter]
+    public bool ShowExpiry { get; set; }
+
+    [Parameter]
+    public string ExpiryText { get; set; } = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        _value = Value ?? string.Empty;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("ryzcoreOtp.init", _container, _dotNetRef, true);
+        }
+        catch (JSException)
+        {
+            // The OTP helper is best-effort; manual digit entry still works.
+        }
+        catch (InvalidOperationException)
+        {
+            // JS interop is unavailable during prerendering.
+        }
+    }
+
+    [JSInvokable]
+    public async Task NotifyOtpChanged(string? code, bool complete)
+    {
+        _value = code ?? string.Empty;
+        if (ValueChanged.HasDelegate)
+        {
+            await ValueChanged.InvokeAsync(_value);
+        }
+
+        if (complete && AutoSubmit && OnComplete.HasDelegate)
+        {
+            await OnComplete.InvokeAsync(_value);
+        }
+    }
+
+    public async Task ClearAsync(bool focusFirst = true)
+    {
+        _value = string.Empty;
+        try
+        {
+            await JS.InvokeVoidAsync("ryzcoreOtp.clear", _container, focusFirst);
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    public async Task FocusFirstAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("ryzcoreOtp.focus", _container);
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private string FormatDigitLabel(int digitIndex)
+        => string.IsNullOrWhiteSpace(DigitLabelFormat)
+            ? $"{digitIndex}"
+            : DigitLabelFormat.Replace("{0}", digitIndex.ToString(), StringComparison.Ordinal);
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("ryzcoreOtp.dispose", _container);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        finally
+        {
+            _dotNetRef?.Dispose();
+            _dotNetRef = null;
+        }
+    }
+}

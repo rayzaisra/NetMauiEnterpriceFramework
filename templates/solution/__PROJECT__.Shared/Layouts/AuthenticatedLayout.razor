@@ -12,6 +12,7 @@
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject ISnackbar Snackbar
 @inject NotificationApiService NotificationApi
+@inject ExportApiService ExportApi
 @inject ThemePreferenceService ThemeService
 @inject LanguageService L
 @inject MotionService Motion
@@ -387,8 +388,9 @@
     private bool _pendingNotificationAnimation;
     private string? ActiveUrl => TabService.ActiveTab?.Url;
 
-    private static readonly TimeSpan IdleWarningThreshold = TimeSpan.FromMinutes(2);
+    private const int DefaultIdleWarningSeconds = 300;
     private static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(30);
     private readonly CancellationTokenSource _idleCts = new();
     private DotNetObjectReference<AuthenticatedLayout>? _idleDotNetRef;
     private PeriodicTimer? _idleTimer;
@@ -396,9 +398,10 @@
     private bool _idleWarningVisible;
     private bool _idleLogoutInProgress;
     private bool _idleMonitoringStarted;
-    private DateTime _lastBrowserActivityUtc = DateTime.UtcNow;
+    private DateTime _lastHeartbeatUtc = DateTime.MinValue;
     private int _idleRemainingSeconds;
     private int _idleTimeoutMinutes = 15;
+    private int _idleWarningSeconds = DefaultIdleWarningSeconds;
 
     protected override async Task OnInitializedAsync()
     {
@@ -500,9 +503,7 @@
         {
             _ = InvokeAsync(async () =>
             {
-                await TokenStorage.RemoveTokensAsync();
-                AuthStateNotifier.NotifyUserLogout();
-                Navigation.NavigateTo("/", true);
+                await ForceIdleLogoutAsync(L["SessionExpiredOtherBrowser"]);
             });
         });
 
@@ -510,7 +511,7 @@
         {
             _ = InvokeAsync(async () =>
             {
-                await ForceIdleLogoutAsync(message);
+                await ForceIdleLogoutAsync(L["SessionExpiredInactivity"]);
             });
         });
 
@@ -554,17 +555,26 @@
             return;
         }
 
-        if (notification.Href.StartsWith("/api/export/download", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(ApiService.ApiBaseAddress))
+        if (NotificationHrefValidator.TryGetExportDownloadPath(notification.Href, Navigation.BaseUri, out var exportPath)
+            && !string.IsNullOrWhiteSpace(exportPath))
         {
-            var token = await TokenStorage.GetAccessTokenAsync();
-            Navigation.NavigateTo(
-                $"{ApiService.ApiBaseAddress}{notification.Href}?access_token={Uri.EscapeDataString(token ?? string.Empty)}",
-                forceLoad: true);
+            var downloaded = await ExportApi.DownloadFromNotificationHrefAsync(exportPath);
+            if (!downloaded)
+            {
+                Snackbar.Add(L["ExportFailed"], Severity.Error);
+            }
+
             return;
         }
 
-        Navigation.NavigateTo(notification.Href);
+        if (!NotificationHrefValidator.TryGetSafePath(notification.Href, Navigation.BaseUri, out var safePath)
+            || string.IsNullOrWhiteSpace(safePath))
+        {
+            Snackbar.Add(L["InvalidNotificationLink"], Severity.Warning);
+            return;
+        }
+
+        Navigation.NavigateTo(safePath);
     }
 
     private async Task MarkAllSeenAsync()
@@ -933,22 +943,19 @@
     [JSInvokable]
     public async Task NotifyBrowserActivity()
     {
-        if (_idleLogoutInProgress)
+        if (_idleLogoutInProgress || _idleWarningVisible)
         {
             return;
         }
 
         var now = DateTime.UtcNow;
-        if (now - _lastBrowserActivityUtc < TimeSpan.FromSeconds(10))
+        if (now - _lastHeartbeatUtc < HeartbeatInterval)
         {
             return;
         }
 
-        _lastBrowserActivityUtc = now;
-        if (_idleWarningVisible)
-        {
-            await RefreshIdleStateAsync(showWarning: true);
-        }
+        _lastHeartbeatUtc = now;
+        await ApiService.HeartbeatAsync();
     }
 
     [JSInvokable]
@@ -957,6 +964,12 @@
         if (_idleLogoutInProgress)
         {
             return;
+        }
+
+        if (!_idleWarningVisible)
+        {
+            _lastHeartbeatUtc = DateTime.UtcNow;
+            await ApiService.HeartbeatAsync();
         }
 
         await RefreshIdleStateAsync(showWarning: true);
@@ -976,17 +989,18 @@
         }
 
         _idleTimeoutMinutes = sessionTime.IdleTimeoutMinutes > 0 ? sessionTime.IdleTimeoutMinutes : _idleTimeoutMinutes;
+        _idleWarningSeconds = sessionTime.IdleWarningSeconds > 0 ? sessionTime.IdleWarningSeconds : DefaultIdleWarningSeconds;
         _idleRemainingSeconds = Math.Max(0, sessionTime.IdleRemainingSeconds);
 
         if (_idleRemainingSeconds <= 0)
         {
-            await ForceIdleLogoutAsync("Your session ended because there was no activity.");
+            await ForceIdleLogoutAsync(L["SessionExpiredInactivity"]);
             return;
         }
 
         if (showWarning
             && !_idleWarningVisible
-            && _idleRemainingSeconds <= (int)IdleWarningThreshold.TotalSeconds)
+            && _idleRemainingSeconds <= _idleWarningSeconds)
         {
             _idleWarningVisible = true;
             StateHasChanged();
@@ -1026,8 +1040,11 @@
     {
         try
         {
-            await AuthService.GetCurrentUserAsync();
-            await RefreshIdleStateAsync(showWarning: false);
+            _lastHeartbeatUtc = DateTime.UtcNow;
+            if (await ApiService.HeartbeatAsync())
+            {
+                await RefreshIdleStateAsync(showWarning: false);
+            }
         }
         catch
         {
@@ -1046,7 +1063,7 @@
         await TokenStorage.RemoveTokensAsync();
         AuthStateNotifier.NotifyUserLogout();
         Snackbar.Add(string.IsNullOrWhiteSpace(message)
-            ? "Your session ended because there was no activity."
+            ? L["SessionExpiredInactivity"]
             : message, Severity.Warning);
         Navigation.NavigateTo("/", true);
     }

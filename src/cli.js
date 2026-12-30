@@ -51,6 +51,7 @@ function parseArgs(argv) {
       case '--skip-build': args.skipBuild = true; break;
       case '--skip-seed': args.skipSeed = true; break;
       case '--force': args.force = true; break;
+      case '--preserve-secrets': args.preserveSecrets = true; break;
       case '--dry-run': args.dryRun = true; break;
       case '--yes': args.yes = true; break;
       case '--help': case '-h': args.help = true; break;
@@ -135,7 +136,8 @@ ${pc.bold('Options')}
   --docker                   Include Docker Compose
   --skip-build               Skip dotnet build
   --skip-seed                Skip database seed
-  --force                    Overwrite non-empty output directory
+  --force                    Overwrite non-empty output directory (creates backup first)
+  --preserve-secrets         Reuse JWT/encryption/browser-binding secrets from existing output (with --force)
   --dry-run                  Validate and print the plan only
   --yes                      Non-interactive (requires config or full args)
   -h, --help                 Show this help

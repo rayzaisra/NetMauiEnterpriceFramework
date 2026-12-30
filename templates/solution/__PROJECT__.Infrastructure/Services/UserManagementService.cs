@@ -324,6 +324,7 @@ public class UserManagementService : IUserManagementService
 
         await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(user.user_id);
         await _unitOfWork.UmUserAppSession.RemoveAsync(user.user_id);
+        await _unitOfWork.BrowserSessions.DeactivateByUserIdAsync(user.user_id, now);
         await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(user.user_id, null, DateTime.UtcNow);
         await _unitOfWork.SaveChangesAsync();
         return Success("Password reset successfully.");

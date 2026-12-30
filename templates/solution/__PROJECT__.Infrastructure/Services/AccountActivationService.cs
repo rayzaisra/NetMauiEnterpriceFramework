@@ -184,6 +184,7 @@ public class AccountActivationService : IAccountActivationService
 
             await _unitOfWork.RefreshTokens.RevokeAllUserTokensAsync(user.user_id);
             await _unitOfWork.UmUserAppSession.RemoveAsync(user.user_id);
+            await _unitOfWork.BrowserSessions.DeactivateByUserIdAsync(user.user_id, now, cancellationToken);
             await _unitOfWork.PasswordResetTokens.InvalidateAllForUserAsync(user.user_id, null, DateTime.UtcNow, cancellationToken);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);

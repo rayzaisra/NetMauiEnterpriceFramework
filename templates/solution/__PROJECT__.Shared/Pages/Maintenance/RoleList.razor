@@ -6,7 +6,6 @@
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject ExportApiService ExportApi
-@inject NavigationManager Navigation
 @inject LanguageService L
 
 <MudBreadcrumbs Items="_breadcrumbs" Separator=">" Class="mb-3" />
@@ -199,14 +198,11 @@
         _isExporting = true;
         try
         {
-            var url = await ExportApi.ExportManagementAsync("api/export/roles", _search);
-            if (string.IsNullOrWhiteSpace(url))
+            var success = await ExportApi.ExportManagementAsync("api/export/roles", _search);
+            if (!success)
             {
                 Snackbar.Add(L["ExportFailed"], Severity.Error);
-                return;
             }
-
-            Navigation.NavigateTo(url, forceLoad: true);
         }
         catch (Exception ex)
         {

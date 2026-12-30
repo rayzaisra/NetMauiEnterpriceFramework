@@ -41,6 +41,7 @@ public class SecurityPolicyProvider : ISecurityPolicyProvider
             AdminLinkExpiryMinutes = await ReadIntAsync("TSHOWMIN", 30, 1, 1440, cancellationToken),
             LockoutMinutes = await ReadIntAsync("LOCKOUTMIN", 15, 1, 1440, cancellationToken),
             LoginTwoFactorEnabled = await ReadBoolAsync("LOGIN2FA", false, cancellationToken),
+            ForceTwoFactorForAdmin = await ReadBoolAsync("ADM2FA", false, cancellationToken),
         };
     }
 

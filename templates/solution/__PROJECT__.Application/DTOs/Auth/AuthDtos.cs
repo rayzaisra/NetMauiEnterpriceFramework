@@ -28,6 +28,10 @@ public class LoginResponseDto
     public bool IsPasswordExpiry { get; set; }
     public bool RequiresPasswordChange { get; set; }
     public string PasswordWarning { get; set; } = string.Empty;
+    public bool Requires2Fa { get; set; }
+    public string TwoFactorToken { get; set; } = string.Empty;
+    public DateTime? TwoFactorExpiresAt { get; set; }
+    public int TwoFactorResendAfterSeconds { get; set; }
 }
 
 public class FirstLoginPasswordDto
@@ -121,4 +125,5 @@ public class SessionTimeResponseDto
     public int RemainingSeconds { get; set; }
     public int IdleRemainingSeconds { get; set; }
     public int IdleTimeoutMinutes { get; set; }
+    public int IdleWarningSeconds { get; set; }
 }

@@ -22,6 +22,7 @@ using QuestPDF.Infrastructure;
 
 using Serilog;
 
+using Fido2NetLib;
 using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Hubs;
 using __PROJECT__.Api.Services;
@@ -56,6 +57,13 @@ if (string.IsNullOrWhiteSpace(encryptionPassphrase) || encryptionPassphrase.Trim
 {
     throw new InvalidOperationException(
         "Encryption:PassPhrase is required and must be at least 16 characters long.");
+}
+
+var browserBindingSigningKey = builder.Configuration["BrowserBinding:SigningKey"];
+if (string.IsNullOrWhiteSpace(browserBindingSigningKey) || browserBindingSigningKey.Trim().Length < 32)
+{
+    throw new InvalidOperationException(
+        "BrowserBinding:SigningKey is required and must be at least 32 characters long.");
 }
 
 builder.WebHost.ConfigureKestrel(options =>
@@ -176,6 +184,25 @@ builder.Services.AddScoped<IUmUserPasswordHistoryRepository, UmUserPasswordHisto
 builder.Services.AddScoped<ISecurityPolicyProvider, SecurityPolicyProvider>();
 builder.Services.AddScoped<IPasswordHistoryService, PasswordHistoryService>();
 builder.Services.AddScoped<IAccountActivationService, AccountActivationService>();
+builder.Services.AddScoped<IAdminOneTimeLinkService, AdminOneTimeLinkService>();
+builder.Services.AddScoped<ISecurityAlertService, SecurityAlertService>();
+builder.Services.AddHostedService<SecurityAlertHostedService>();
+builder.Services.AddSingleton<IBrowserIdentityService, BrowserIdentityService>();
+builder.Services.AddScoped<BrowserIdentityContext>();
+builder.Services.AddScoped<IPasskeyService, PasskeyService>();
+builder.Services.AddSingleton<IFido2>(sp =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    var origins = config.GetSection("WebAuthn:Origins").Get<HashSet<string>>() ?? new HashSet<string> { "https://localhost:44353" };
+    return new Fido2(new Fido2Configuration
+    {
+        ServerDomain = config["WebAuthn:ServerDomain"] ?? "localhost",
+        ServerName = config["WebAuthn:ServerName"] ?? "__PROJECT__",
+        Origins = origins,
+        TimestampDriftTolerance = 300000
+    });
+});
+builder.Services.AddScoped<IBrowserIdentityContext>(sp => sp.GetRequiredService<BrowserIdentityContext>());
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IMenuService, MenuService>();
 builder.Services.AddScoped<IMenuManagementService, MenuManagementService>();

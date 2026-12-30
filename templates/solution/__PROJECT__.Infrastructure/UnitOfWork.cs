@@ -32,6 +32,10 @@ public class UnitOfWork : IUnitOfWork
     private IEmailProviderRepository? _emailProviders;
     private IRfDefaultValueRepository? _defaultValues;
     private IUmUserPasswordHistoryRepository? _userPasswordHistory;
+    private ITbLogin2FaChallengeRepository? _twoFactorChallenges;
+    private IUmUserBrowserSessionRepository? _browserSessions;
+    private IUmUserWebauthnCredentialRepository? _webauthnCredentials;
+    private IUmUserWebauthnChallengeRepository? _webauthnChallenges;
     private IExportJobRepository? _exportJobs;
     private IIdempotencyKeyRepository? _idempotencyKeys;
 
@@ -57,6 +61,10 @@ public class UnitOfWork : IUnitOfWork
     public IEmailProviderRepository EmailProviders => _emailProviders ??= new EmailProviderRepository(_context);
     public IRfDefaultValueRepository DefaultValues => _defaultValues ??= new RfDefaultValueRepository(_context);
     public IUmUserPasswordHistoryRepository UserPasswordHistory => _userPasswordHistory ??= new UmUserPasswordHistoryRepository(_context);
+    public ITbLogin2FaChallengeRepository TwoFactorChallenges => _twoFactorChallenges ??= new TbLogin2FaChallengeRepository(_context);
+    public IUmUserBrowserSessionRepository BrowserSessions => _browserSessions ??= new UmUserBrowserSessionRepository(_context);
+    public IUmUserWebauthnCredentialRepository WebauthnCredentials => _webauthnCredentials ??= new UmUserWebauthnCredentialRepository(_context);
+    public IUmUserWebauthnChallengeRepository WebauthnChallenges => _webauthnChallenges ??= new UmUserWebauthnChallengeRepository(_context);
     public IExportJobRepository ExportJobs => _exportJobs ??= new ExportJobRepository(_context);
     public IIdempotencyKeyRepository IdempotencyKeys => _idempotencyKeys ??= new IdempotencyKeyRepository(_context);
 

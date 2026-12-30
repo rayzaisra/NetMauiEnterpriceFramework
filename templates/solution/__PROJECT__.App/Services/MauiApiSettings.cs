@@ -22,8 +22,10 @@ internal static class MauiApiSettings
             AddCandidate(candidates, "https://10.0.2.2:44325");
             AddCandidate(candidates, "https://10.0.2.2:44333");
             AddCandidate(candidates, "https://10.0.2.2:7143");
+#if DEBUG
             AddCandidate(candidates, "http://10.0.2.2:60453");
             AddCandidate(candidates, "http://10.0.2.2:7142");
+#endif
         }
 
         AddCandidate(candidates, "https://localhost:44325");
@@ -32,13 +34,23 @@ internal static class MauiApiSettings
         AddCandidate(candidates, "https://127.0.0.1:44333");
         AddCandidate(candidates, "https://localhost:7143");
         AddCandidate(candidates, "https://127.0.0.1:7143");
+#if DEBUG
         AddCandidate(candidates, "http://localhost:60453");
         AddCandidate(candidates, "http://127.0.0.1:60453");
         AddCandidate(candidates, "http://localhost:7142");
         AddCandidate(candidates, "http://127.0.0.1:7142");
+#endif
         foreach (var fallbackUrl in config.ApiFallbackUrls)
         {
+#if DEBUG
             AddCandidate(candidates, fallbackUrl);
+#else
+            if (Uri.TryCreate(fallbackUrl, UriKind.Absolute, out var uri)
+                && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                AddCandidate(candidates, fallbackUrl);
+            }
+#endif
         }
 
         foreach (var candidate in candidates)
@@ -99,6 +111,13 @@ internal static class MauiApiSettings
         {
             return;
         }
+
+#if !DEBUG
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+#endif
 
         var normalized = value.Trim().TrimEnd('/');
         if (!candidates.Contains(normalized, StringComparer.OrdinalIgnoreCase))

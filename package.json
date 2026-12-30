@@ -46,7 +46,8 @@
   "scripts": {
     "start": "node bin/index.js",
     "dry-run": "node bin/index.js --dry-run",
-    "check": "node --check bin/index.js && node --check src/cli.js && node --check src/prompts.js && node --check src/validators.js && node --check src/generator.js && node --check src/db.js && node --check src/logo.js"
+    "check": "node --check bin/index.js && node --check src/cli.js && node --check src/prompts.js && node --check src/validators.js && node --check src/generator.js && node --check src/db.js && node --check src/logo.js",
+    "audit": "npm audit --omit=dev --audit-level=high"
   },
   "dependencies": {
     "fs-extra": "^11.2.0",

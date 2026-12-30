@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 
 using Microsoft.Extensions.Configuration;
 
+using __PROJECT__.Application.Common;
 using __PROJECT__.Application.Interfaces;
 using __PROJECT__.Domain.Entities;
 
@@ -168,6 +169,10 @@ public class EmailOutboxProcessor
         var root = config.RootElement;
         var host = GetString(root, "host");
         var port = GetInt(root, "port", 587);
+        if (!OutboundUrlGuard.TryValidateSmtpHost(host, port, out _))
+        {
+            throw new InvalidOperationException("SMTP host or port is not allowed.");
+        }
         var username = GetString(root, "username");
         var rawPassword = GetString(root, "password");
         var password = SecretProtector.Unprotect(rawPassword, passPhrase);

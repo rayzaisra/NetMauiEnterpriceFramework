@@ -9,6 +9,8 @@ public class TokenStorage : ITokenStorage
     private const string AccessTokenKey = "pc_access_token";
     private const string RefreshTokenKey = "pc_refresh_token";
     private const string RememberMeKey = "pc_remember_me";
+    private const string TwoFactorTokenKey = "pc_2fa_token";
+    private const string TwoFactorExpiresKey = "pc_2fa_expires";
     private readonly IJSRuntime _jsRuntime;
 
     public TokenStorage(IJSRuntime jsRuntime) => _jsRuntime = jsRuntime;
@@ -34,7 +36,42 @@ public class TokenStorage : ITokenStorage
     public async Task RemoveTokensAsync()
     {
         await RemoveTokenKeysAsync();
+        await RemoveTwoFactorChallengeAsync();
         await _jsRuntime.InvokeVoidAsync("localStorage.removeItem", RememberMeKey);
+    }
+
+    public async Task<string?> GetTwoFactorTokenAsync()
+        => await _jsRuntime.InvokeAsync<string?>("sessionStorage.getItem", TwoFactorTokenKey);
+
+    public async Task<DateTime?> GetTwoFactorExpiresAtAsync()
+    {
+        var value = await _jsRuntime.InvokeAsync<string?>("sessionStorage.getItem", TwoFactorExpiresKey);
+        return DateTime.TryParse(
+            value,
+            null,
+            System.Globalization.DateTimeStyles.RoundtripKind,
+            out var parsed)
+            ? parsed
+            : null;
+    }
+
+    public async Task SetTwoFactorChallengeAsync(string token, DateTime expiresAtUtc)
+    {
+        await RemoveTwoFactorChallengeAsync();
+        await _jsRuntime.InvokeVoidAsync("sessionStorage.setItem", TwoFactorTokenKey, token);
+        await _jsRuntime.InvokeVoidAsync(
+            "sessionStorage.setItem",
+            TwoFactorExpiresKey,
+            expiresAtUtc.ToUniversalTime().ToString("O"));
+    }
+
+    public async Task RemoveTwoFactorChallengeAsync()
+    {
+        foreach (var storage in new[] { "localStorage", "sessionStorage" })
+        {
+            await _jsRuntime.InvokeVoidAsync(storage + ".removeItem", TwoFactorTokenKey);
+            await _jsRuntime.InvokeVoidAsync(storage + ".removeItem", TwoFactorExpiresKey);
+        }
     }
 
     private async Task<bool> IsRememberedAsync()

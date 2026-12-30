@@ -10,6 +10,7 @@ using Microsoft.Extensions.Configuration;
 
 using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
+using __PROJECT__.Api.Services;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.Auth;
 using __PROJECT__.Application.Exceptions;
@@ -35,6 +36,7 @@ public class AuthController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly IWebHostEnvironment _environment;
     private readonly IErrorLogService _errorLog;
+    private readonly BrowserIdentityContext _browserIdentity;
 
     public AuthController(
         IAuthService authService,
@@ -44,7 +46,8 @@ public class AuthController : ControllerBase
         IMemoryCache memoryCache,
         IConfiguration configuration,
         IWebHostEnvironment environment,
-        IErrorLogService errorLog)
+        IErrorLogService errorLog,
+        BrowserIdentityContext browserIdentity)
     {
         _authService = authService;
         _passwordResetService = passwordResetService;
@@ -54,6 +57,7 @@ public class AuthController : ControllerBase
         _configuration = configuration;
         _environment = environment;
         _errorLog = errorLog;
+        _browserIdentity = browserIdentity;
     }
 
     [HttpPost("login")]
@@ -63,13 +67,77 @@ public class AuthController : ControllerBase
         try
         {
             var response = await _authService.LoginAsync(request);
+            if (response.Requires2Fa)
+            {
+                ScheduleEmailOutboxProcessing();
+            }
+
+            ApplyBrowserIdentity();
             return Ok(response);
         }
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
+            ApplyBrowserIdentity();
             return Unauthorized(ApiResponseFactory.Error<string>(ex.PublicMessage));
         }
+    }
+
+    [HttpPost("2fa/verify")]
+    [AllowAnonymous]
+    [Idempotent]
+    public async Task<IActionResult> VerifyTwoFactor([FromBody] VerifyTwoFactorRequestDto request)
+    {
+        try
+        {
+            var response = await _authService.VerifyTwoFactorAsync(request);
+            ApplyBrowserIdentity();
+            return Ok(response);
+        }
+        catch (AuthenticationException ex)
+        {
+            await _errorLog.LogAsync("Auth", "ERROR", ex);
+            ApplyBrowserIdentity();
+            return Unauthorized(ApiResponseFactory.Error<string>(ex.PublicMessage));
+        }
+    }
+
+    [HttpPost("2fa/resend")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ResendTwoFactor([FromBody] ResendTwoFactorRequestDto request)
+    {
+        try
+        {
+            var response = await _authService.ResendTwoFactorAsync(request);
+            ScheduleEmailOutboxProcessing();
+            ApplyBrowserIdentity();
+            return Ok(response);
+        }
+        catch (RateLimitExceededException ex)
+        {
+            Response.Headers["Retry-After"] = ex.RetryAfterSeconds.ToString();
+            ApplyBrowserIdentity();
+            return StatusCode(
+                StatusCodes.Status429TooManyRequests,
+                ApiResponseFactory.Error<string>(ex.PublicMessage));
+        }
+        catch (AuthenticationException ex)
+        {
+            await _errorLog.LogAsync("Auth", "ERROR", ex);
+            ApplyBrowserIdentity();
+            return Unauthorized(ApiResponseFactory.Error<string>(ex.PublicMessage));
+        }
+    }
+
+    private void ScheduleEmailOutboxProcessing()
+    {
+        if (_memoryCache.TryGetValue(EmailOutboxEnqueueCacheKey, out _))
+        {
+            return;
+        }
+
+        _memoryCache.Set(EmailOutboxEnqueueCacheKey, true, TimeSpan.FromSeconds(2));
+        _backgroundJobs.Enqueue<EmailOutboxProcessor>(job => job.ProcessPendingAsync());
     }
 
     [HttpPost("refresh")]
@@ -79,11 +147,13 @@ public class AuthController : ControllerBase
         try
         {
             var response = await _authService.RefreshTokenAsync(request.RefreshToken);
+            ApplyBrowserIdentity();
             return Ok(response);
         }
         catch (AuthenticationException ex)
         {
             await _errorLog.LogAsync("Auth", "ERROR", ex);
+            ApplyBrowserIdentity();
             return Unauthorized(ApiResponseFactory.Error<string>(ex.PublicMessage));
         }
     }
@@ -202,6 +272,34 @@ public class AuthController : ControllerBase
         return allowedOrigins.Any(allowed =>
             Uri.TryCreate(allowed, UriKind.Absolute, out var allowedUri)
             && string.Equals(allowedUri.GetLeftPart(UriPartial.Authority), uri.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void ApplyBrowserIdentity()
+    {
+        var issued = _browserIdentity.IssuedBrowserToken;
+        if (string.IsNullOrWhiteSpace(issued))
+        {
+            return;
+        }
+
+        if (_browserIdentity.ShouldSetCookie)
+        {
+            var secure = Request.IsHttps;
+            Response.Cookies.Append(_browserIdentity.CookieName, issued, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = secure,
+                SameSite = secure ? SameSiteMode.None : SameSiteMode.Lax,
+                Path = "/",
+                IsEssential = true,
+                Expires = DateTimeOffset.UtcNow.AddYears(2),
+            });
+        }
+
+        if (_browserIdentity.ShouldSetHeader)
+        {
+            Response.Headers[BrowserIdentityContext.IssuedHeaderName] = issued;
+        }
     }
 
     [HttpPost("first-login/change-password")]

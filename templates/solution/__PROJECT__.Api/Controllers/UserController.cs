@@ -6,6 +6,7 @@ using __PROJECT__.Api.Filters;
 using __PROJECT__.Api.Helpers;
 using __PROJECT__.Application.Common;
 using __PROJECT__.Application.DTOs.General;
+using __PROJECT__.Application.DTOs.Auth;
 using __PROJECT__.Application.DTOs.User;
 using __PROJECT__.Application.Interfaces;
 
@@ -17,8 +18,15 @@ namespace __PROJECT__.Api.Controllers;
 public class UserController : ControllerBase
 {
     private readonly IUserManagementService _userService;
+    private readonly IAdminOneTimeLinkService _oneTimeLinkService;
+    private readonly IPermissionService _permissionService;
 
-    public UserController(IUserManagementService userService) => _userService = userService;
+    public UserController(IUserManagementService userService, IAdminOneTimeLinkService oneTimeLinkService, IPermissionService permissionService)
+    {
+        _userService = userService;
+        _oneTimeLinkService = oneTimeLinkService;
+        _permissionService = permissionService;
+    }
 
     [HttpPost("list")]
     [RequireMenuAccess(PermissionAction.Load, "MNT-USER-LST")]
@@ -89,9 +97,54 @@ public class UserController : ControllerBase
 
     [HttpPost("reset-password")]
     [RequireMenuAccess(PermissionAction.ResetPassword, "MNT-USER-FLAG")]
+    [RequirePasskeyStepUp("user.reset_password")]
     [Idempotent]
     public async Task<IActionResult> ResetPassword([FromBody] UserActionDto dto)
         => ToActionResult(await _userService.ResetPasswordAsync(dto.UserId, dto.NewPassword ?? string.Empty));
+
+    [HttpPost("{userId}/one-time-link")]
+    [RequireMenuAccess(PermissionAction.ResetPassword, "MNT-USER-FLAG")]
+    [RequirePasskeyStepUp("user.one_time_link")]
+    [Idempotent]
+    public async Task<IActionResult> GenerateOneTimeLink(string userId, [FromBody] GenerateOneTimeLinkRequestDto request, CancellationToken cancellationToken)
+    {
+        var actorId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "system";
+        var purpose = (request.Purpose ?? string.Empty).Trim().ToUpperInvariant();
+        if (purpose == "ACTIVATE")
+        {
+            var canAddEdit = await _permissionService.HasAccessAsync(PermissionAction.AddEdit, "MNT-USER-LST");
+            if (!canAddEdit)
+            {
+                return Forbid();
+            }
+        }
+
+        var result = await _oneTimeLinkService.GenerateAsync(
+            actorId,
+            userId,
+            purpose,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            ResolveWebBaseUrl(),
+            cancellationToken);
+        return Ok(result);
+    }
+
+    private string? ResolveWebBaseUrl()
+    {
+        var origin = Request.Headers.Origin.ToString();
+        if (Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        {
+            return $"{uri.Scheme}://{uri.Authority}";
+        }
+
+        var referer = Request.Headers.Referer.ToString();
+        if (Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+        {
+            return $"{refUri.Scheme}://{refUri.Authority}";
+        }
+
+        return null;
+    }
 
     private IActionResult ToActionResult(BaseGeneralResponse result)
     {

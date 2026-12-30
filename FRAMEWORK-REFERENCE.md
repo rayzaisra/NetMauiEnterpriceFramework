@@ -1268,6 +1268,8 @@ Do not use generated `bin/obj`, `AppPackages`, or test artifacts as source.
 
 ## 15. AI guardrails
 
+Security hardening implemented (T-18+): optional 2FA email (`LOGIN2FA`/`ADM2FA`, challenge hash/OTP hash, no session before verify), browser binding per browser (`ryzcore_browser_id` signed cookie/header + `um_user_browser_session`), admin 00 passkey step-up (FIDO2, Web-first, `X-Passkey-StepUp` grant) for critical actions, admin one-time RESET/ACTIVATE link (TSHOWMIN, hash-only, shown once), outbound URL/SMTP guard (`OutboundUrlGuard`), security alert worker (`SecurityAlertService`), deployment/IR docs, generator backup/preserve-secrets and MAUI HTTPS-only Release.
+
 Before editing:
 
 - Search for the existing implementation and mirror its conventions.

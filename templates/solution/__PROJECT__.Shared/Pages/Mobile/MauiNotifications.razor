@@ -3,6 +3,7 @@
 @attribute [Authorize]
 @implements IDisposable
 @inject NotificationApiService NotificationApi
+@inject ExportApiService ExportApi
 @inject MotionService Motion
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
@@ -114,10 +115,31 @@
             _unreadCount = Math.Max(0, _unreadCount - 1);
         }
 
-        if (!string.IsNullOrWhiteSpace(notification.Href))
+        if (string.IsNullOrWhiteSpace(notification.Href))
         {
-            Navigation.NavigateTo(notification.Href);
+            return;
         }
+
+        if (NotificationHrefValidator.TryGetExportDownloadPath(notification.Href, Navigation.BaseUri, out var exportPath)
+            && !string.IsNullOrWhiteSpace(exportPath))
+        {
+            var downloaded = await ExportApi.DownloadFromNotificationHrefAsync(exportPath);
+            if (!downloaded)
+            {
+                Snackbar.Add(L["ExportFailed"], Severity.Error);
+            }
+
+            return;
+        }
+
+        if (!NotificationHrefValidator.TryGetSafePath(notification.Href, Navigation.BaseUri, out var safePath)
+            || string.IsNullOrWhiteSpace(safePath))
+        {
+            Snackbar.Add(L["InvalidNotificationLink"], Severity.Warning);
+            return;
+        }
+
+        Navigation.NavigateTo(safePath);
     }
 
     private async Task MarkAllReadAsync()

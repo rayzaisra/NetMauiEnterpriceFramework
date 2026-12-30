@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+using Microsoft.AspNetCore.Components.WebAssembly.Http;
 using Microsoft.Extensions.Configuration;
 using MudBlazor;
 using MudBlazor.Services;
@@ -16,7 +17,12 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 
 var apiBaseUrl = await ResolveApiBaseUrlAsync(builder.Configuration, builder.HostEnvironment);
 
-builder.Services.AddScoped(_ => new HttpClient { BaseAddress = new Uri(apiBaseUrl) });
+builder.Services.AddTransient<BrowserCredentialsHandler>();
+builder.Services.AddScoped(_ => new HttpClient(
+    new BrowserCredentialsHandler { InnerHandler = new HttpClientHandler() })
+{
+    BaseAddress = new Uri(apiBaseUrl),
+});
 builder.Services.AddMudServices(config =>
 {
     config.SnackbarConfiguration.PositionClass = Defaults.Classes.Position.TopRight;
@@ -28,11 +34,14 @@ builder.Services.AddAuthorizationCore();
 builder.Services.AddCascadingAuthenticationState();
 
 builder.Services.AddScoped<ITokenStorage, TokenStorage>();
+builder.Services.AddScoped<IBrowserIdStorage, BrowserIdStorage>();
 builder.Services.AddScoped<JwtAuthStateProvider>();
 builder.Services.AddScoped<AuthenticationStateProvider>(sp => sp.GetRequiredService<JwtAuthStateProvider>());
 builder.Services.AddScoped<INotifyAuthenticationState>(sp => sp.GetRequiredService<JwtAuthStateProvider>());
 
 builder.Services.AddSingleton<DynamicComponentResolver>();
+builder.Services.AddScoped<PasskeyClientState>();
+builder.Services.AddScoped<PasskeyApiService>();
 builder.Services.AddScoped<TabStateService>();
 builder.Services.AddScoped<AuthenticatingHttpHandler>();
 builder.Services.AddScoped<ApiService>();
@@ -55,8 +64,10 @@ builder.Services.AddScoped<ScreenMenuApiService>();
 builder.Services.AddScoped<IExcelFilePicker, NoopExcelFilePicker>();
 
 builder.Services.AddHttpClient("ApiClient", client => client.BaseAddress = new Uri(apiBaseUrl))
-    .AddHttpMessageHandler<AuthenticatingHttpHandler>();
-builder.Services.AddHttpClient("SignalR");
+    .AddHttpMessageHandler<AuthenticatingHttpHandler>()
+    .AddHttpMessageHandler<BrowserCredentialsHandler>();
+builder.Services.AddHttpClient("SignalR")
+    .AddHttpMessageHandler<BrowserCredentialsHandler>();
 
 await builder.Build().RunAsync();
 

@@ -2,7 +2,7 @@
   "use strict";
 
   const listeners = new Map();
-  const activityEvents = ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "focus"];
+  const activityEvents = ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "focus", "pointerdown"];
   const activityThrottleMs = 15000;
 
   function ensureState(dotNetRef) {
@@ -19,6 +19,7 @@
       },
       onVisibility: () => {
         if (document.visibilityState === "visible") {
+          state.lastActivitySentAt = Date.now();
           dotNetRef.invokeMethodAsync("NotifyBrowserVisible").catch(() => {});
         }
       },

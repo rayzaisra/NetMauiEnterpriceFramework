@@ -7,7 +7,6 @@
 @inject ParameterApiService ParameterApi
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
-@inject NavigationManager Navigation
 @inject TabStateService TabService
 @inject ExportApiService ExportApi
 @inject LanguageService L
@@ -396,14 +395,11 @@
         _exporting = true;
         try
         {
-            var url = await ExportApi.ExportManagementAsync("api/export/parameters", _search, TableName);
-            if (string.IsNullOrWhiteSpace(url))
+            var success = await ExportApi.ExportManagementAsync("api/export/parameters", _search, TableName);
+            if (!success)
             {
                 Snackbar.Add(L["ExportFailed"], Severity.Error);
-                return;
             }
-
-            Navigation.NavigateTo(url, forceLoad: true);
         }
         catch (Exception ex)
         {

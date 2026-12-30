@@ -38,6 +38,15 @@ public static class NotificationSeeder
             now,
             cancellationToken);
 
+        await EnsureTypeAsync(
+            context,
+            NotificationTypeIds.SecurityAlert,
+            "Security alert",
+            "A security alert was detected.",
+            isSendMail: false,
+            now,
+            cancellationToken);
+
         await context.SaveChangesAsync(cancellationToken);
     }
 

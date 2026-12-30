@@ -24,6 +24,10 @@ public interface IUnitOfWork
     IEmailProviderRepository EmailProviders { get; }
     IRfDefaultValueRepository DefaultValues { get; }
     IUmUserPasswordHistoryRepository UserPasswordHistory { get; }
+    ITbLogin2FaChallengeRepository TwoFactorChallenges { get; }
+    IUmUserBrowserSessionRepository BrowserSessions { get; }
+    IUmUserWebauthnCredentialRepository WebauthnCredentials { get; }
+    IUmUserWebauthnChallengeRepository WebauthnChallenges { get; }
     IExportJobRepository ExportJobs { get; }
     IIdempotencyKeyRepository IdempotencyKeys { get; }
 

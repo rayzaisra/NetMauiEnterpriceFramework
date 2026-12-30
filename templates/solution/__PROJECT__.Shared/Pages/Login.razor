@@ -4,6 +4,7 @@
 @layout MainLayout
 @attribute [AllowAnonymous]
 @using __PROJECT__.Application.Common
+@using __PROJECT__.Shared.Utils
 @inject AuthService AuthService
 @inject ITokenStorage TokenStorage
 @inject INotifyAuthenticationState AuthStateNotifier
@@ -78,7 +79,7 @@
                                       Adornment="Adornment.Start"
                                       AdornmentIcon="@Icons.Material.Filled.Lock" />
                         <MudText Typo="Typo.caption" Color="Color.Secondary">
-                            @L["PasswordMinLength"]
+                            @L["PasswordPolicyHint"]
                         </MudText>
                     </div>
                     <MudButton ButtonType="ButtonType.Submit"
@@ -160,7 +161,7 @@
                                           Adornment="Adornment.Start"
                                           AdornmentIcon="@Icons.Material.Filled.Lock" />
                             <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                @L["PasswordMinLength"]
+                                @L["PasswordPolicyHint"]
                             </MudText>
                             <MudButton ButtonType="ButtonType.Submit"
                                        Variant="Variant.Filled"
@@ -180,6 +181,46 @@
                             </MudButton>
                         </EditForm>
                     }
+                </div>
+            }
+            else if (_mode == LoginMode.TwoFactor)
+            {
+                <div class="maui-auth-fields">
+                    @if (TwoFactorExpired)
+                    {
+                        <MudAlert Severity="Severity.Warning">@L["TwoFactorSessionExpired"]</MudAlert>
+                    }
+                    <TwoFactorOtpInput @ref="_otpInput"
+                                       @bind-Value="_twoFactorCode"
+                                       OnComplete="OnTwoFactorSubmitAsync"
+                                       Disabled="@(_isLoading || TwoFactorExpired)"
+                                       AriaLabel="@L["TwoFactorCodeLabel"]"
+                                       DigitLabelFormat="@L["TwoFactorDigitLabel"]"
+                                       ShowExpiry="true"
+                                       ExpiryText="@TwoFactorExpiryText" />
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Primary"
+                               FullWidth="true"
+                               Size="Size.Large"
+                               Class="maui-auth-submit"
+                               Disabled="@(_isLoading || TwoFactorExpired || _twoFactorCode.Length != 6)"
+                               OnClick="@(_ => OnTwoFactorSubmitAsync(_twoFactorCode))">
+                        @if (_isLoading)
+                        {
+                            <MudProgressCircular Size="Size.Small" Color="Color.Info" Indeterminate="true" />
+                        }
+                        else
+                        {
+                            <span>@L["TwoFactorVerify"]</span>
+                        }
+                    </MudButton>
+                    <div class="otp-actions">
+                        <button type="button"
+                                class="login-text-link"
+                                disabled="@(_resendLoading || TwoFactorResendRemaining > TimeSpan.Zero || TwoFactorExpired)"
+                                @onclick="OnResendTwoFactorAsync">@TwoFactorResendLabel</button>
+                        <button type="button" class="login-text-link" @onclick="OnCancelTwoFactorAsync">@L["BackToSignIn"]</button>
+                    </div>
                 </div>
             }
             else
@@ -319,7 +360,7 @@ else
                                       Adornment="Adornment.Start"
                                       AdornmentIcon="@Icons.Material.Filled.Lock" />
                         <MudText Typo="Typo.caption" Color="Color.Secondary">
-                            @L["PasswordMinLength"]
+                            @L["PasswordPolicyHint"]
                         </MudText>
                         <MudButton ButtonType="ButtonType.Submit"
                                    Variant="Variant.Filled"
@@ -401,7 +442,7 @@ else
                                           Adornment="Adornment.Start"
                                           AdornmentIcon="@Icons.Material.Filled.Lock" />
                             <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                @L["PasswordMinLength"]
+                                @L["PasswordPolicyHint"]
                             </MudText>
                             <MudButton ButtonType="ButtonType.Submit"
                                        Variant="Variant.Filled"
@@ -421,6 +462,45 @@ else
                         </EditForm>
                     }
                     <button type="button" class="login-text-link" @onclick="ShowSignIn">@L["BackToSignIn"]</button>
+                </div>
+            }
+            else if (_mode == LoginMode.TwoFactor)
+            {
+                <div class="login-form-fields">
+                    @if (TwoFactorExpired)
+                    {
+                        <MudAlert Severity="Severity.Warning">@L["TwoFactorSessionExpired"]</MudAlert>
+                    }
+                    <TwoFactorOtpInput @ref="_otpInput"
+                                       @bind-Value="_twoFactorCode"
+                                       OnComplete="OnTwoFactorSubmitAsync"
+                                       Disabled="@(_isLoading || TwoFactorExpired)"
+                                       AriaLabel="@L["TwoFactorCodeLabel"]"
+                                       DigitLabelFormat="@L["TwoFactorDigitLabel"]"
+                                       ShowExpiry="true"
+                                       ExpiryText="@TwoFactorExpiryText" />
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Primary"
+                               FullWidth="true"
+                               Size="Size.Large"
+                               Disabled="@(_isLoading || TwoFactorExpired || _twoFactorCode.Length != 6)"
+                               OnClick="@(_ => OnTwoFactorSubmitAsync(_twoFactorCode))">
+                        @if (_isLoading)
+                        {
+                            <MudProgressCircular Size="Size.Small" Color="Color.Info" Indeterminate="true" />
+                        }
+                        else
+                        {
+                            <span>@L["TwoFactorVerify"]</span>
+                        }
+                    </MudButton>
+                    <div class="otp-actions">
+                        <button type="button"
+                                class="login-text-link"
+                                disabled="@(_resendLoading || TwoFactorResendRemaining > TimeSpan.Zero || TwoFactorExpired)"
+                                @onclick="OnResendTwoFactorAsync">@TwoFactorResendLabel</button>
+                        <button type="button" class="login-text-link" @onclick="OnCancelTwoFactorAsync">@L["BackToSignIn"]</button>
+                    </div>
                 </div>
             }
             else
@@ -484,6 +564,7 @@ else
         {
             LoginMode.Forgot => L["ForgotPasswordSubtitle"],
             LoginMode.Reset => L["ChooseNewPassword"],
+            LoginMode.TwoFactor => L["TwoFactorSubtitle"],
             _ => L["EnterCredentialsToContinue"],
         };
 
@@ -503,11 +584,24 @@ else
     private string? _errorMessage;
     private string? _successMessage;
 
+    private const int TwoFactorOtpLength = 6;
+    private const int TwoFactorExpiryMinutes = 5;
+    private const int TwoFactorResendSeconds = 60;
+    private TwoFactorOtpInput? _otpInput;
+    private string _twoFactorCode = string.Empty;
+    private string? _twoFactorToken;
+    private DateTime? _twoFactorExpiresAt;
+    private DateTime _twoFactorResendAt;
+    private bool _resendLoading;
+    private bool _disposed;
+    private System.Threading.Timer? _twoFactorTimer;
+
     private enum LoginMode
     {
         SignIn,
         Forgot,
         Reset,
+        TwoFactor,
     }
 
     private string HeaderTitle => _requiresPasswordChange
@@ -516,6 +610,7 @@ else
         {
             LoginMode.Forgot => L["ForgotPassword"],
             LoginMode.Reset => L["ResetPassword"],
+            LoginMode.TwoFactor => L["TwoFactorTitle"],
             _ => L["SignIn"],
         };
 
@@ -525,6 +620,7 @@ else
         {
             LoginMode.Forgot => L["ForgotPasswordSubtitle"],
             LoginMode.Reset => L["ChooseNewPassword"],
+            LoginMode.TwoFactor => L["TwoFactorSubtitle"],
             _ => L["EnterCredentialsToContinue"],
         };
 
@@ -543,6 +639,7 @@ else
 
         if (!path.Equals("reset-password", StringComparison.OrdinalIgnoreCase))
         {
+            await RestoreTwoFactorChallengeAsync();
             return;
         }
 
@@ -657,7 +754,7 @@ else
             return;
         }
 
-        var policyError = PasswordPolicy.Validate(_resetModel.NewPassword);
+        var policyError = PasswordPolicyUi.Validate(L, _resetModel.NewPassword);
         if (policyError != null)
         {
             Snackbar.Add(policyError, Severity.Error);
@@ -685,7 +782,7 @@ else
             }
             else
             {
-                Snackbar.Add(ex.Message, Severity.Error);
+                Snackbar.Add(PasswordPolicyUi.Localize(L, ex.Message), Severity.Error);
             }
         }
         finally
@@ -709,8 +806,23 @@ else
             var response = await AuthService.LoginAsync(_loginModel);
             if (response == null)
             {
-                _errorMessage = "Login failed.";
+                _errorMessage = AuthService.UniformLoginError;
                 return;
+            }
+
+            if (response.Requires2Fa)
+            {
+                _loginModel.Password = string.Empty;
+                await BeginTwoFactorChallengeAsync(
+                    response.TwoFactorToken,
+                    response.TwoFactorExpiresAt,
+                    response.TwoFactorResendAfterSeconds);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(response.PasswordWarning))
+            {
+                Snackbar.Add(response.PasswordWarning, Severity.Warning);
             }
 
             if (response.RequiresPasswordChange)
@@ -726,25 +838,7 @@ else
                 return;
             }
 
-            await TokenStorage.SetRememberMeAsync(_loginModel.RememberMe);
-            await TokenStorage.SetAccessTokenAsync(response.AccessToken);
-            await TokenStorage.SetRefreshTokenAsync(response.RefreshToken);
-            AuthStateNotifier.NotifyUserLogin(response.User.UserId);
-
-            if (response.UrlDestination == "changepassword")
-            {
-                Navigation.NavigateTo("/change-password", true);
-            }
-            else if (IsMauiApp)
-            {
-                Navigation.NavigateTo("/maui/dashboard");
-            }
-            else
-            {
-                await Motion.BeginRouteTransitionAsync();
-                await Task.Delay(180);
-                Navigation.NavigateTo("/dashboard");
-            }
+            await CompleteLoginAsync(response, _loginModel.RememberMe);
         }
         catch (Exception ex)
         {
@@ -754,13 +848,360 @@ else
             }
             else
             {
-                _errorMessage = ex.Message;
+                _errorMessage = GetLoginErrorMessage(ex);
             }
         }
         finally
         {
             _isLoading = false;
         }
+    }
+
+    private async Task CompleteLoginAsync(LoginResponseDto response, bool rememberMe)
+    {
+        await TokenStorage.RemoveTwoFactorChallengeAsync();
+        await TokenStorage.SetRememberMeAsync(rememberMe);
+        await TokenStorage.SetAccessTokenAsync(response.AccessToken);
+        await TokenStorage.SetRefreshTokenAsync(response.RefreshToken);
+        AuthStateNotifier.NotifyUserLogin(response.User.UserId);
+
+        if (response.IsPasswordExpiry || response.UrlDestination == "changepassword")
+        {
+            Navigation.NavigateTo("/change-password");
+        }
+        else if (IsMauiApp)
+        {
+            Navigation.NavigateTo("/maui/dashboard");
+        }
+        else
+        {
+            await Motion.BeginRouteTransitionAsync();
+            await Task.Delay(180);
+            Navigation.NavigateTo("/dashboard");
+        }
+    }
+
+    private async Task BeginTwoFactorChallengeAsync(
+        string token,
+        DateTime? expiresAtUtc,
+        int resendAfterSeconds)
+    {
+        _twoFactorToken = token;
+        var expiresAt = expiresAtUtc?.ToUniversalTime() ?? DateTime.UtcNow.AddMinutes(TwoFactorExpiryMinutes);
+        _twoFactorExpiresAt = expiresAt;
+        _twoFactorResendAt = DateTime.UtcNow.AddSeconds(
+            resendAfterSeconds > 0 ? resendAfterSeconds : TwoFactorResendSeconds);
+        await TokenStorage.SetTwoFactorChallengeAsync(token, expiresAt);
+        _mode = LoginMode.TwoFactor;
+        _errorMessage = null;
+        _successMessage = null;
+        StartTwoFactorTimer();
+    }
+
+    private async Task RestoreTwoFactorChallengeAsync()
+    {
+        try
+        {
+            var token = await TokenStorage.GetTwoFactorTokenAsync();
+            var expiresAt = await TokenStorage.GetTwoFactorExpiresAtAsync();
+            if (string.IsNullOrWhiteSpace(token) || expiresAt == null)
+            {
+                if (!string.IsNullOrWhiteSpace(token) || expiresAt != null)
+                {
+                    await TokenStorage.RemoveTwoFactorChallengeAsync();
+                }
+
+                return;
+            }
+
+            var expiresUtc = expiresAt.Value.ToUniversalTime();
+            if (expiresUtc <= DateTime.UtcNow)
+            {
+                await TokenStorage.RemoveTwoFactorChallengeAsync();
+                return;
+            }
+
+            _twoFactorToken = token;
+            _twoFactorExpiresAt = expiresUtc;
+            _twoFactorResendAt = expiresUtc
+                .AddMinutes(-TwoFactorExpiryMinutes)
+                .AddSeconds(TwoFactorResendSeconds);
+            _mode = LoginMode.TwoFactor;
+            StartTwoFactorTimer();
+        }
+        catch
+        {
+            // Secure storage unavailable; fall back to the sign-in form.
+        }
+    }
+
+    private async Task OnTwoFactorSubmitAsync(string? code)
+    {
+        if (_isLoading || _resendLoading)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_twoFactorToken))
+        {
+            await HandleTwoFactorSessionInvalidAsync();
+            return;
+        }
+
+        var otp = (code ?? string.Empty).Trim();
+        if (otp.Length != TwoFactorOtpLength || otp.Any(character => character < '0' || character > '9'))
+        {
+            _errorMessage = L["TwoFactorInvalid"];
+            return;
+        }
+
+        _isLoading = true;
+        _errorMessage = null;
+        _successMessage = null;
+        var clearOtp = false;
+        try
+        {
+            var response = await AuthService.VerifyTwoFactorAsync(new VerifyTwoFactorRequestDto
+            {
+                TwoFactorToken = _twoFactorToken,
+                Otp = otp,
+                RememberMe = _loginModel.RememberMe,
+            });
+            if (response == null)
+            {
+                _errorMessage = L["TwoFactorInvalid"];
+                clearOtp = true;
+                return;
+            }
+
+            var rememberMe = _loginModel.RememberMe;
+            await ClearTwoFactorStateAsync();
+            _mode = LoginMode.SignIn;
+            await CompleteLoginAsync(response, rememberMe);
+        }
+        catch (Exception ex)
+        {
+            clearOtp = true;
+            if (IsMauiApp)
+            {
+                await ShowMauiErrorAsync("MobileTwoFactor", ex, _loginModel.UserId);
+            }
+            else
+            {
+                _errorMessage = GetTwoFactorErrorMessage(ex);
+            }
+        }
+        finally
+        {
+            _isLoading = false;
+            if (clearOtp)
+            {
+                _twoFactorCode = string.Empty;
+                StateHasChanged();
+                await Task.Yield();
+                if (_otpInput != null)
+                {
+                    await _otpInput.ClearAsync();
+                }
+            }
+        }
+    }
+
+    private async Task OnResendTwoFactorAsync()
+    {
+        if (_resendLoading || _isLoading || TwoFactorResendRemaining > TimeSpan.Zero || TwoFactorExpired)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_twoFactorToken))
+        {
+            await HandleTwoFactorSessionInvalidAsync();
+            return;
+        }
+
+        _resendLoading = true;
+        _errorMessage = null;
+        _successMessage = null;
+        try
+        {
+            var response = await AuthService.ResendTwoFactorAsync(_twoFactorToken);
+            if (response == null || string.IsNullOrWhiteSpace(response.TwoFactorToken))
+            {
+                await HandleTwoFactorSessionInvalidAsync();
+                return;
+            }
+
+            await BeginTwoFactorChallengeAsync(
+                response.TwoFactorToken,
+                response.TwoFactorExpiresAt,
+                response.TwoFactorResendAfterSeconds);
+            _successMessage = L["TwoFactorCodeResent"];
+            _twoFactorCode = string.Empty;
+            if (_otpInput != null)
+            {
+                await _otpInput.ClearAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ex.Message == AuthService.TwoFactorSessionInvalidError)
+            {
+                await HandleTwoFactorSessionInvalidAsync();
+            }
+            else if (IsMauiApp)
+            {
+                await ShowMauiErrorAsync("MobileTwoFactorResend", ex, _loginModel.UserId);
+            }
+            else
+            {
+                _errorMessage = GetTwoFactorErrorMessage(ex);
+            }
+        }
+        finally
+        {
+            _resendLoading = false;
+        }
+    }
+
+    private async Task OnCancelTwoFactorAsync()
+    {
+        await ClearTwoFactorStateAsync();
+        ShowSignIn();
+    }
+
+    private async Task HandleTwoFactorSessionInvalidAsync()
+    {
+        await ClearTwoFactorStateAsync();
+        _mode = LoginMode.SignIn;
+        _successMessage = null;
+        _errorMessage = L["TwoFactorSessionInvalid"];
+    }
+
+    private async Task ClearTwoFactorStateAsync()
+    {
+        StopTwoFactorTimer();
+        _twoFactorToken = null;
+        _twoFactorExpiresAt = null;
+        _twoFactorResendAt = default;
+        _twoFactorCode = string.Empty;
+        _resendLoading = false;
+        try
+        {
+            await TokenStorage.RemoveTwoFactorChallengeAsync();
+        }
+        catch
+        {
+            // Storage cleanup is best-effort; server-side challenge expiry still applies.
+        }
+    }
+
+    private void StartTwoFactorTimer()
+    {
+        StopTwoFactorTimer();
+        _twoFactorTimer = new System.Threading.Timer(
+            _ => OnTwoFactorTimerTick(),
+            null,
+            TimeSpan.Zero,
+            TimeSpan.FromSeconds(1));
+    }
+
+    private void StopTwoFactorTimer()
+    {
+        _twoFactorTimer?.Dispose();
+        _twoFactorTimer = null;
+    }
+
+    private void OnTwoFactorTimerTick()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (!_disposed)
+                {
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private TimeSpan TwoFactorRemaining => _twoFactorExpiresAt.HasValue
+        ? _twoFactorExpiresAt.Value - DateTime.UtcNow
+        : TimeSpan.Zero;
+
+    private bool TwoFactorExpired => _mode == LoginMode.TwoFactor && TwoFactorRemaining <= TimeSpan.Zero;
+
+    private TimeSpan TwoFactorResendRemaining => _twoFactorResendAt > DateTime.UtcNow
+        ? _twoFactorResendAt - DateTime.UtcNow
+        : TimeSpan.Zero;
+
+    private string TwoFactorExpiryText => L.Format("TwoFactorExpiresIn", FormatCountdown(TwoFactorRemaining));
+
+    private string TwoFactorResendLabel => TwoFactorResendRemaining > TimeSpan.Zero
+        ? L.Format("TwoFactorResendIn", (int)Math.Ceiling(TwoFactorResendRemaining.TotalSeconds))
+        : L["TwoFactorResend"];
+
+    private static string FormatCountdown(TimeSpan remaining)
+    {
+        var totalSeconds = Math.Max(0, (int)Math.Ceiling(remaining.TotalSeconds));
+        return $"{totalSeconds / 60}:{totalSeconds % 60:00}";
+    }
+
+    private string GetTwoFactorErrorMessage(Exception exception)
+    {
+        if (exception is HttpRequestException or TaskCanceledException
+            || exception.Message.Contains('<')
+            || exception.Message.Contains("Bad Request", StringComparison.OrdinalIgnoreCase))
+        {
+            return L["UnableConnectServer"];
+        }
+
+        var message = LocalizeAuthMessage(exception.Message);
+        return string.IsNullOrWhiteSpace(message)
+            ? L["UnableProcessRequest"]
+            : message;
+    }
+
+    private string LocalizeAuthMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return string.Empty;
+        }
+
+        if (message == AuthService.UniformTwoFactorError)
+        {
+            return L["TwoFactorInvalid"];
+        }
+
+        if (message == AuthService.TwoFactorSessionInvalidError)
+        {
+            return L["TwoFactorSessionInvalid"];
+        }
+
+        if (message == AuthService.TwoFactorResendCooldownError)
+        {
+            return L["TwoFactorResendTooSoon"];
+        }
+
+        if (message == AuthService.BrowserBoundToOtherAccountError)
+        {
+            return L["BrowserBoundToOtherAccount"];
+        }
+
+        return PasswordPolicyUi.Localize(L, message);
     }
 
     private async Task OnFirstLoginPasswordChangeAsync()
@@ -773,7 +1214,7 @@ else
         _errorMessage = null;
         _successMessage = null;
 
-        var policyError = PasswordPolicy.Validate(_firstLoginModel.NewPassword);
+        var policyError = PasswordPolicyUi.Validate(L, _firstLoginModel.NewPassword, _firstLoginModel.UserId);
         if (policyError != null)
         {
             _errorMessage = policyError;
@@ -803,7 +1244,7 @@ else
             }
             else
             {
-                _errorMessage = ex.Message;
+                _errorMessage = PasswordPolicyUi.Localize(L, ex.Message);
             }
         }
         finally
@@ -819,18 +1260,34 @@ else
         await AuthService.LogClientErrorAsync(source, exception, userId);
     }
 
-    private static string GetMauiErrorMessage(Exception exception)
+    private string GetLoginErrorMessage(Exception exception)
     {
         if (exception is HttpRequestException or TaskCanceledException
             || exception.Message.Contains('<')
             || exception.Message.Contains("Bad Request", StringComparison.OrdinalIgnoreCase))
         {
-            return "Unable to connect to the server. Please try again later.";
+            return L["UnableConnectServer"];
         }
 
-        return string.IsNullOrWhiteSpace(exception.Message)
-            ? "Unable to process the request. Please try again later."
-            : exception.Message;
+        var message = LocalizeAuthMessage(exception.Message);
+        return string.IsNullOrWhiteSpace(message)
+            ? L["UnableProcessRequest"]
+            : message;
+    }
+
+    private string GetMauiErrorMessage(Exception exception)
+    {
+        if (exception is HttpRequestException or TaskCanceledException
+            || exception.Message.Contains('<')
+            || exception.Message.Contains("Bad Request", StringComparison.OrdinalIgnoreCase))
+        {
+            return L["UnableConnectServer"];
+        }
+
+        var message = LocalizeAuthMessage(exception.Message);
+        return string.IsNullOrWhiteSpace(message)
+            ? L["UnableProcessRequest"]
+            : message;
     }
 
     private void CancelFirstLogin()
@@ -841,5 +1298,10 @@ else
         _successMessage = null;
     }
 
-    public void Dispose() => L.OnChange -= HandleLanguageChanged;
+    public void Dispose()
+    {
+        _disposed = true;
+        StopTwoFactorTimer();
+        L.OnChange -= HandleLanguageChanged;
+    }
 }

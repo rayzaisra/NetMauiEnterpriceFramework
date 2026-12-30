@@ -26,6 +26,7 @@ public static class ParameterSeeder
     {
         await SeedCardsAsync(context, cancellationToken);
         await SeedFieldsAsync(context, cancellationToken);
+        await SeedEmailTemplatesAsync(context, cancellationToken);
         await SeedReferenceDataAsync(context, cancellationToken);
         await SeedScreensAsync(context, cancellationToken);
         await SeedReportAsync(context, cancellationToken);
@@ -254,6 +255,7 @@ public static class ParameterSeeder
             ("PWDHISTCNT", "Password history count", "5"),
             ("LOCKOUTMIN", "Account lockout duration minutes", "15"),
             ("LOGIN2FA", "Login 2FA enabled", "false"),
+            ("ADM2FA", "Force 2FA for admin role", "false"),
             ("V001", "Default age for rate in input", "35"),
             ("V005", "Default Plafon Max Capital", "0"),
             ("V006", "Default percent allocate gaji", "0"),
@@ -599,6 +601,43 @@ public static class ParameterSeeder
         access.statusApproval = Const.StatusApproval.APPROVED;
         access.isActive = true;
         access.isDeleted = false;
+        await context.SaveChangesAsync(cancellationToken);
+    }
+
+    private static async Task SeedEmailTemplatesAsync(
+        __PROJECT__DbContext context,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTime.Now;
+        var template = await context.rf_email_template
+            .FirstOrDefaultAsync(e => e.template_key == "LOGIN_2FA", cancellationToken);
+        if (template == null)
+        {
+            await context.rf_email_template.AddAsync(new rf_email_template
+            {
+                template_key = "LOGIN_2FA",
+                subject = "Your verification code",
+                body_html = "<p>Hello {{full_name}},</p><p>Your verification code is <strong>{{otp}}</strong>.</p><p>This code expires in {{expiry_minutes}} minutes. If you did not attempt to sign in, ignore this message.</p>",
+                body_text = "Hello {{full_name}},\n\nYour verification code is {{otp}}. This code expires in {{expiry_minutes}} minutes. If you did not attempt to sign in, ignore this message.",
+                isActive = true,
+                isDeleted = false,
+                createdBy = "system",
+                createdDate = now,
+            }, cancellationToken);
+            await context.SaveChangesAsync(cancellationToken);
+            return;
+        }
+
+        if (!IsSystemManaged(template.modifiedBy))
+        {
+            return;
+        }
+
+        template.subject = "Your verification code";
+        template.body_html = "<p>Hello {{full_name}},</p><p>Your verification code is <strong>{{otp}}</strong>.</p><p>This code expires in {{expiry_minutes}} minutes. If you did not attempt to sign in, ignore this message.</p>";
+        template.body_text = "Hello {{full_name}},\n\nYour verification code is {{otp}}. This code expires in {{expiry_minutes}} minutes. If you did not attempt to sign in, ignore this message.";
+        template.isActive = true;
+        template.isDeleted = false;
         await context.SaveChangesAsync(cancellationToken);
     }
 }
